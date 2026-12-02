@@ -85,6 +85,17 @@ init-only comparison is available with `KAIHO_UFS_MTK_XOUFS_CLK_CG=0`, leaving
 the rest of the last tested functional sequence unchanged. This is a
 testable difference, not a confirmed cause.
 
+## Next candidate (built, not yet tested)
+
+`rock-kaiho-ufs-stock-no-xoufs-clk-cg-init-only-test.bin` is the next
+worthwhile init-only test (SHA-256
+`c96caaf338e822a38a95169cdc36c3e433c57eed907db3af6eb13aff3ad4a4e1`, 2,792,544
+bytes). It differs from the last tested candidate only by
+`KAIHO_UFS_MTK_XOUFS_CLK_CG=0`; the stock-default timing/DME sequence, reset
+settings, probe snapshots, and init-only stop are otherwise unchanged. The
+screen should show `L ufs: xoufs bit7=skip`. It still stops before UTP or Linux
+handoff and is a diagnostic comparison, not a promised fix.
+
 ## Completed
 
 - [x] Added the MT6789 target, platform initialization, ARM64 support, timer,

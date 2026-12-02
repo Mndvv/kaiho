@@ -29,7 +29,9 @@ the link: the MTK probe was UP before initialization, then DOWN both after HBA
 enable and after all LINKSTARTUP attempts. This confirms the default DME setup
 alone is insufficient; it does not prove the device peer was usable before
 HBA setup or isolate which HCE/reset step loses the link. No tested build has
-reached a UTP storage transfer or Linux handoff.
+reached a UTP storage transfer or Linux handoff. The next init-only signed-WRAP
+candidate skips only Kaiho's extra `XOUFS_CTRL` bit-7 write, which is absent
+from the analyzed stock LK image.
 
 ## Build
 
