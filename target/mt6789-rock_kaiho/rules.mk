@@ -22,9 +22,9 @@ KAIHO_BOOT_CHAINLOAD ?= 1
 # scanning out from bl2_ext).
 KAIHO_FB_MARKER ?= 1
 
-# One-shot stride-calibration screen (see kaiho_text.c). Default on until the
-# true panel stride is confirmed from a photo; then set to 0.
-KAIHO_FB_CALIB ?= 1
+# One-shot framebuffer calibration/orientation color tests (see kaiho_text.c).
+# Keep off so diagnostic rows remain visible; set to 1 only when calibrating.
+KAIHO_FB_CALIB ?= 0
 
 # Framebuffer orientation: bit0=mirror X, bit1=mirror Y (0 normal, 1 hmirror,
 # 2 vflip, 3=180). The panel scans the fb rotated vs native writes; set this to

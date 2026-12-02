@@ -392,7 +392,7 @@ void platform_early_init(void) {
     kaiho_progress(3);       /* green: entered platform_early_init */
     kaiho_status(0, "1 platform_early_init enter");
 #if KAIHO_FB_CALIB
-    kaiho_fb_calib();        /* squares at very top: prove we got here + stride */
+    kaiho_fb_calib();        /* opt-in panel calibration; off in normal builds */
 #endif
     uart_init_early();
     kaiho_progress(4);       /* cyan: after uart_init_early */
@@ -435,9 +435,7 @@ void platform_early_init(void) {
     kaiho_progress(9);       /* magenta: end of platform_early_init */
     kaiho_status(0, "7 platform_early_init DONE");
 #if KAIHO_FB_CALIB
-    /* Draw the stride-calibration screen LAST so it survives into the panic
-     * halt and can be photographed. Turn off (KAIHO_FB_CALIB=0) once the true
-     * panel stride is known. */
+    /* Keep panel calibration and orientation colors available on demand. */
     kaiho_fb_calib();
     /* Orientation self-test: four "F"s (normal/mirror-X/mirror-Y/180). */
     kaiho_fb_orient_selftest();

@@ -32,9 +32,10 @@ decoded link state; only an undocumented probe bit changed. The write is not a
 sufficient cause. No tested build has reached a UTP storage transfer or Linux
 handoff. The next investigation is to verify whether the pre-init `VS_LINK_UP`
 indication corresponds to an accessible device peer before HBA/reset changes.
-The next init-only candidate performs gated `DME_PEER_GET` reads before HBA
-reset and reports the pre-reset HCS/HCE state, per-attribute results, and
-values; it does not write peer attributes or proceed to UTP.
+The tested pre-HBA probe reported `HCS=0x10f`, `HCE=1`, `IS=0`, but `m=0` for
+all three peer reads. Its individual return-code/value rows were obscured by
+the framebuffer calibration colors. Calibration is now off by default; the
+code remains available with `KAIHO_FB_CALIB=1`.
 
 ## Build
 
@@ -73,6 +74,8 @@ working Linux boot option yet. UFS experiments are controlled by the
 Keep experimental reset and debug-probe settings explicit in test builds.
 `KAIHO_UFS_MTK_XOUFS_CLK_CG=0` skips Kaiho's extra UFSHCI+0x140 bit-7 write
 for the stock-LK comparison; the existing behavior remains the default.
+`KAIHO_FB_CALIB=1` enables the retained framebuffer calibration/orientation
+color tests; the default `0` keeps boot diagnostics unobstructed.
 
 ## Project notes
 
