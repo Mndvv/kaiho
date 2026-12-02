@@ -38,8 +38,9 @@ KAIHO_FB_ORIENT ?= 0
 # never interferes with the bring-up console.
 KAIHO_BOOT_LINUX ?= 0
 
-# Which Android boot slot to boot: 0 = slot a, 1 = slot b. If the preferred
-# slot holds no valid Android boot image the other slot is used.
+# Which Android boot slot to boot when misc holds no valid boot control block:
+# 0 = slot a, 1 = slot b. A BCB in misc always wins. If the chosen slot holds no
+# valid Android boot image the other slot is used.
 KAIHO_BOOT_SLOT ?= 0
 
 # Evidence-gated UFS cold initialization. When enabled, mt_ufs verifies the

@@ -123,7 +123,36 @@ parsed` and `L trying slot a|b` on fallback. Commit `8234eae8`.
 init), LK payload 132,056 bytes (SHA-256
 `04ea6c1babce3e5fb4b2f0f0e3b2f3883ca72feab6b87884e117f2714d0eb9c2`), signed
 WRAP (SHA-256
-`244974149353fb8d47386ad4dd1d4edb65071ad1743ac2a2008fedfe7595148f`). No
+`244974149353fb8d47386ad4dd1d4edb65071ad1743ac2a2008fedfe7595148f`).
+
+## Device result: slot b read bad, booted stale slot a (2026-12-03)
+
+On device the slot-b candidate printed `L boot_a parsed`, `L reading kernel...`,
+then `L trying slot a`, and after a pause booted with `L kernel ready ok`,
+`L inflating ok`, `L entry ready`, `L DTB ready -> booting`, then bootlooped.
+Reading: the build-time preference was b, but the slot-b header did not validate,
+so the fallback picked slot a — a stale ROM image — and handing that kernel off
+loops. Two guesses were wrong: the slot came from a build-time define, and the
+partition offsets came from the scatter template.
+
+Fix (this commit):
+- The active slot is read from the Android BCB in `misc` (`bootloader_control`
+  at misc+2048, magic `0x42414342`, suffix `_a`/`_b`). A valid BCB is
+  authoritative: if its slot has no usable image the flow stops with
+  `L slot: misc image unusable` instead of booting the other slot.
+  `KAIHO_BOOT_SLOT` and the cross-slot fallback only apply when misc has no
+  valid BCB.
+- Partition offsets are resolved from the on-device GPT (`boot_a`, `boot_b`,
+  `vendor_boot_a/b`, `misc`), falling back per partition to the scatter values;
+  the screen shows `L gpt partial` / `L no gpt, scatter offs`.
+- The whole decision is on screen: row 1 `L hdr a=<OK|eN|xxxxxxxx> b=<...>`
+  (valid `ANDROID!`, read error, or the first four bytes actually found), row 0
+  `L slot: misc=a|b|? boot=a|b`, row 5 `L misc: e=<err> m=<magic>` when the BCB
+  is rejected, and `L boot_a|b parsed` for the slot in use.
+
+**Candidate:** `rock-kaiho-ufs-gpt-slot-test.bin` (full init, GPT + BCB slot
+selection), LK payload 132,056 bytes, signed WRAP (SHA-256
+`34df464563b5558da118b398925aedb5c12ed9e2c43202a1e73622e6295361d1`). No
 device result yet.
 
 ## Device result: LINKSTARTUP actually completes (2026-12-03)

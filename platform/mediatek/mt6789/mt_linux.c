@@ -6,10 +6,14 @@
  *   UFS LU2 -> vendor_boot_a/b (VNDRBOOT)           -> dt_table  -> raw FDT
  *   hand off to Linux via ATF MTK_SIP_KERNEL_BOOT_AARCH64 (see mt_boot.c).
  *
- * The slot is chosen by KAIHO_BOOT_SLOT (0 = a, 1 = b) and falls back to the
- * other slot when the preferred one has no valid Android boot image.
+ * The slot is read from the misc partition (Android BCB bootloader_control),
+ * which is what fastboot and the update path rewrite on a slot switch.
+ * KAIHO_BOOT_SLOT (0 = a, 1 = b) is only the fallback when misc holds no
+ * valid BCB, and the other slot is tried when the chosen one has no valid
+ * Android boot image.
  *
  * Partition byte offsets are taken from MT6789_Android_scatter.xml (UFS_LU2):
+ *   misc          0x00008000  (512 KiB) 0x00008000..0x00088000
  *   lk_a          0x2d600000  ( 4 MiB)  0x2d600000..0x2da00000
  *   boot_a        0x2da00000  (64 MiB)  0x2da00000..0x31a00000
  *   vendor_boot_a 0x31a00000  (64 MiB)  0x31a00000..0x35a00000
@@ -44,9 +48,15 @@
 #define BOOT_B_OFF   0x54200000ULL
 #define VBOOT_B_OFF  0x58200000ULL
 
-/* 0 = prefer slot a, 1 = prefer slot b. If the preferred slot has no valid
- * Android boot image, the other slot is tried, so a wrong guess cannot pick
- * an empty partition. */
+/* Android boot control block inside misc: the legacy bootloader_message fills
+ * the first 2048 bytes, bootloader_control follows it. */
+#define MISC_OFF        0x00008000ULL
+#define BCB_CTRL_OFF    2048u
+#define BOOT_CTRL_MAGIC 0x42414342u   /* "BCAB" */
+
+/* Fallback slot when misc has no valid BCB: 0 = a, 1 = b. If the chosen slot
+ * has no valid Android boot image, the other slot is tried, so a wrong guess
+ * cannot pick an empty partition. */
 #ifndef KAIHO_BOOT_SLOT
 #define KAIHO_BOOT_SLOT 0
 #endif
@@ -83,8 +93,94 @@ static status_t ufs_read_aligned(uint64_t off, size_t nbytes, void *buf) {
     return mt_ufs_read(UFS_LU2, off / 4096, nblocks, buf);
 }
 
+/* Look up an Android partition in the device GPT (LU2, LBA1). The scatter
+ * offsets are a template only: a custom ROM can repartition, and then every
+ * hardcoded offset addresses the wrong data. Returns ERR_NOT_FOUND when the GPT
+ * cannot be read or has no such entry, and the caller keeps the scatter value. */
+static status_t gpt_lookup(const char *name, uint64_t *off_out, uint64_t *size_out) {
+    static uint8_t sec[4096] __attribute__((aligned(64)));
+    if (ufs_read_aligned(4096, sizeof(sec), sec) != NO_ERROR)
+        return ERR_NOT_FOUND;
+    if (memcmp(sec, "EFI PART", 8) != 0)
+        return ERR_NOT_FOUND;
+    uint64_t entry_lba = rd64(sec + 72);
+    uint32_t count = rd32(sec + 80);
+    uint32_t esz = rd32(sec + 84);
+    if (count == 0 || count > 256 || esz < 128 || esz > 512 || (4096 % esz))
+        return ERR_NOT_FOUND;
+
+    uint64_t cached_lba = UINT64_MAX;
+    for (uint32_t i = 0; i < count; i++) {
+        uint64_t lba = entry_lba + (uint64_t)i * esz / 4096u;
+        if (lba != cached_lba) {
+            if (ufs_read_aligned(lba * 4096u, sizeof(sec), sec) != NO_ERROR)
+                return ERR_NOT_FOUND;
+            cached_lba = lba;
+        }
+        const uint8_t *e = sec + ((uint64_t)i * esz % 4096u);
+        if (e[0] == 0 && e[1] == 0 && e[2] == 0 && e[3] == 0)
+            continue;   /* empty entry */
+        const uint8_t *n = e + 56;   /* UTF-16LE, up to 36 code units */
+        size_t k = 0;
+        while (name[k] && k < 36) {
+            if (n[k * 2] != (uint8_t)name[k] || n[k * 2 + 1] != 0)
+                break;
+            k++;
+        }
+        if (!name[k]) {
+            *off_out = rd64(e + 32) * 4096u;
+            *size_out = (rd64(e + 40) - rd64(e + 32)) * 4096u;
+            return NO_ERROR;
+        }
+    }
+    return ERR_NOT_FOUND;
+}
+
+/* Active slot from the Android boot control block. Returns 0 (slot a), 1
+ * (slot b) or -1 when misc cannot be read or holds no valid BCB, in which case
+ * the caller falls back to the build-time slot. Also reports the observed magic
+ * and read status so the screen can show why misc was not used. */
+static int misc_slot(uint64_t misc_off, uint32_t *magic_out, status_t *read_err_out) {
+    static uint8_t bcb[4096] __attribute__((aligned(64)));
+    status_t err = ufs_read_aligned(misc_off, sizeof(bcb), bcb);
+    *read_err_out = err;
+    *magic_out = 0;
+    if (err != NO_ERROR)
+        return -1;
+    const uint8_t *ctrl = bcb + BCB_CTRL_OFF;
+    uint32_t magic = rd32(ctrl + 4);
+    *magic_out = magic;
+    if (magic != BOOT_CTRL_MAGIC)
+        return -1;
+    const char *suffix = (const char *)ctrl;   /* "_a" / "_b", NUL terminated */
+    if (*suffix == '_')
+        suffix++;
+    if (*suffix == 'a' || *suffix == 'A')
+        return 0;
+    if (*suffix == 'b' || *suffix == 'B')
+        return 1;
+    return -1;
+}
+
+/* Short state of a boot slot header for the two-slot status line: read error,
+ * valid Android header, or the first four bytes actually found. */
+static const char *slot_hdr_state(status_t err, const uint8_t *h) {
+    static char buf[2][12];
+    static int idx;
+    char *s = buf[idx];
+    idx ^= 1;
+    if (err != NO_ERROR)
+        snprintf(s, sizeof(buf[0]), "e%d", (int)err);
+    else if (memcmp(h, "ANDROID!", 8) == 0)
+        snprintf(s, sizeof(buf[0]), "OK");
+    else
+        snprintf(s, sizeof(buf[0]), "%02x%02x%02x%02x", h[0], h[1], h[2], h[3]);
+    return s;
+}
+
 status_t kaiho_boot_linux_from_storage(void) {
     static uint8_t hdr[4096] __attribute__((aligned(64)));
+    static uint8_t hdr_alt[4096] __attribute__((aligned(64)));
     status_t err;
 
     kaiho_status(1, "L boot: probing UFS...");
@@ -116,49 +212,75 @@ status_t kaiho_boot_linux_from_storage(void) {
     return ERR_NOT_READY;
 #endif
 
-    /* ---- pick the boot slot and read its header ---- */
-    uint64_t boot_off = KAIHO_BOOT_SLOT ? BOOT_B_OFF : BOOT_A_OFF;
-    uint64_t vboot_off = KAIHO_BOOT_SLOT ? VBOOT_B_OFF : VBOOT_A_OFF;
-    int tried_alt = 0;
-    for (;;) {
-        err = ufs_read_aligned(boot_off, sizeof(hdr), hdr);
-        if (err == NO_ERROR && memcmp(hdr, "ANDROID!", 8) == 0)
-            break;
-        if (tried_alt) {
-            if (err != NO_ERROR)
-                return err;
-            kaiho_status(3, "L no Android boot image");
-            dprintf(CRITICAL, "boot: no ANDROID! in slot a or b\n");
-            return ERR_NOT_FOUND;
-        }
-        if (err != NO_ERROR) {
-            char line[48];
-            snprintf(line, sizeof(line), "L hdr err=%d ocs=%x rsp=%02x hcs=%x d=%x",
-                     (int)err, (unsigned)mt_ufs_last_ocs(),
-                     (unsigned)mt_ufs_last_rsp(), (unsigned)mt_ufs_last_hcs(),
-                     (unsigned)mt_ufs_last_diag());
-            kaiho_status(3, "L boot hdr read failed");
-            kaiho_status(4, line);
+    /* ---- probe both boot slots, then pick one ---- */
+    char line[48];
+    /* The device GPT wins over the scatter template when it can be read. */
+    uint64_t misc_off = MISC_OFF, boot_a_off = BOOT_A_OFF, boot_b_off = BOOT_B_OFF;
+    uint64_t vboot_a_off = VBOOT_A_OFF, vboot_b_off = VBOOT_B_OFF;
+    uint64_t part_size = 0;
+    bool have_gpt = true, gpt_partial = false;
 
-            /* Diagnose: zero-data TEST UNIT READY separates the command path
-             * from the data path, then retry the read once. */
-            (void)mt_ufs_testcmd(UFS_LU2);
-            snprintf(line, sizeof(line), "L tur ocs=%x rsp=%02x",
-                     (unsigned)mt_ufs_last_tur_ocs(), (unsigned)mt_ufs_last_tur_rsp());
-            kaiho_status(5, line);
+    if (gpt_lookup("misc", &misc_off, &part_size) != NO_ERROR)
+        have_gpt = false;
+    if (gpt_lookup("boot_a", &boot_a_off, &part_size) != NO_ERROR)
+        gpt_partial = true;
+    if (gpt_lookup("boot_b", &boot_b_off, &part_size) != NO_ERROR)
+        gpt_partial = true;
+    if (gpt_lookup("vendor_boot_a", &vboot_a_off, &part_size) != NO_ERROR)
+        gpt_partial = true;
+    if (gpt_lookup("vendor_boot_b", &vboot_b_off, &part_size) != NO_ERROR)
+        gpt_partial = true;
 
-            err = ufs_read_aligned(boot_off, sizeof(hdr), hdr);
-            if (err == NO_ERROR && memcmp(hdr, "ANDROID!", 8) == 0)
-                break;
-            kaiho_status(5, "L retry read failed");
-        }
-        /* The preferred slot is empty or unreadable: use the other one so a
-         * wrong slot guess cannot pick an empty partition. */
-        boot_off = (boot_off == BOOT_A_OFF) ? BOOT_B_OFF : BOOT_A_OFF;
-        vboot_off = (vboot_off == VBOOT_A_OFF) ? VBOOT_B_OFF : VBOOT_A_OFF;
-        tried_alt = 1;
-        kaiho_status(6, boot_off == BOOT_B_OFF ? "L trying slot b" : "L trying slot a");
+    uint32_t bcb_magic = 0;
+    status_t bcb_err = NO_ERROR;
+    int mslot = misc_slot(misc_off, &bcb_magic, &bcb_err);
+
+    status_t err_a = ufs_read_aligned(boot_a_off, sizeof(hdr_alt), hdr_alt);
+    bool ok_a = err_a == NO_ERROR && memcmp(hdr_alt, "ANDROID!", 8) == 0;
+    status_t err_b = ufs_read_aligned(boot_b_off, sizeof(hdr), hdr);
+    bool ok_b = err_b == NO_ERROR && memcmp(hdr, "ANDROID!", 8) == 0;
+
+    /* The BCB is authoritative once valid; the build-time slot is a guess that
+     * may be wrong, so it may fall over to the other slot. */
+    int want = (mslot >= 0) ? mslot : (KAIHO_BOOT_SLOT ? 1 : 0);
+    int chosen;
+    if (want == 0)
+        chosen = ok_a ? 0 : (mslot < 0 && ok_b ? 1 : -1);
+    else
+        chosen = ok_b ? 1 : (mslot < 0 && ok_a ? 0 : -1);
+
+    snprintf(line, sizeof(line), "L hdr a=%s b=%s", slot_hdr_state(err_a, hdr_alt),
+             slot_hdr_state(err_b, hdr));
+    kaiho_status(1, line);
+    if (!have_gpt) {
+        snprintf(line, sizeof(line), "L no gpt, scatter offs");
+        kaiho_status(3, line);
+    } else if (gpt_partial) {
+        snprintf(line, sizeof(line), "L gpt partial");
+        kaiho_status(3, line);
     }
+    if (mslot < 0) {
+        snprintf(line, sizeof(line), "L misc: e=%d m=%08x", (int)bcb_err,
+                 (unsigned)bcb_magic);
+        kaiho_status(5, line);
+    }
+
+    if (chosen < 0) {
+        dprintf(CRITICAL, "boot: slot %c unusable (a err=%d ok=%d, b err=%d ok=%d)\n",
+                want ? 'b' : 'a', (int)err_a, ok_a, (int)err_b, ok_b);
+        kaiho_status(0, mslot >= 0 ? "L slot: misc image unusable" :
+                                   "L slot: no boot image");
+        if (want == 0)
+            return err_a != NO_ERROR ? err_a : ERR_NOT_FOUND;
+        return err_b != NO_ERROR ? err_b : ERR_NOT_FOUND;
+    }
+
+    uint64_t boot_off = chosen ? boot_b_off : boot_a_off;
+    uint64_t vboot_off = chosen ? vboot_b_off : vboot_a_off;
+    if (chosen == 0)
+        memcpy(hdr, hdr_alt, sizeof(hdr));
+    if (chosen != want)
+        kaiho_status(7, chosen ? "L trying slot b" : "L trying slot a");
 
     uint32_t hver = rd32(hdr + 40);
     uint32_t page = (hver >= 3) ? 4096 : rd32(hdr + 36);
@@ -167,8 +289,11 @@ status_t kaiho_boot_linux_from_storage(void) {
     if (hver < 3)
         ramdisk_size = rd32(hdr + 16);
     dprintf(CRITICAL, "boot: ANDROID! slot=%c hver=%u page=%u kernel=%u ramdisk=%u\n",
-            boot_off == BOOT_B_OFF ? 'b' : 'a', hver, page, kernel_size, ramdisk_size);
-    kaiho_status(3, boot_off == BOOT_B_OFF ? "L boot_b parsed" : "L boot_a parsed");
+            chosen ? 'b' : 'a', hver, page, kernel_size, ramdisk_size);
+    kaiho_status(3, chosen ? "L boot_b parsed" : "L boot_a parsed");
+    snprintf(line, sizeof(line), "L slot: misc=%s boot=%c",
+             mslot < 0 ? "?" : (mslot ? "b" : "a"), chosen ? 'b' : 'a');
+    kaiho_status(0, line);
 
     if (kernel_size == 0 || kernel_size > 0x04000000u) {
         kaiho_status(4, "L bad kernel size");
