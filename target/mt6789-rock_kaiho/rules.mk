@@ -46,10 +46,13 @@ KAIHO_BOOT_LINUX ?= 0
 # unless explicitly building it.
 KAIHO_UFS_STOCK_INIT ?= 0
 
-# The recovered stock-LK default has its vendor pre-link sequence disabled
-# (the guarding flag is in zeroed BSS). Keep Kaiho's previous behavior by
-# default; set this to 0 to test the stock-LK default path.
-KAIHO_UFS_VENDOR_PRELINK ?= 1
+# The stock-LK default performs these DME operations after HCE enable and before
+# LINKSTARTUP. Keep this baseline enabled for cold-init experiments.
+KAIHO_UFS_STOCK_PRELINK ?= 1
+
+# Extra MTK/BL2 pre-link writes are guarded off in stock LK's zeroed BSS.
+# Enable only when explicitly testing those additional writes.
+KAIHO_UFS_VENDOR_PRELINK ?= 0
 
 # Stock LK pulses device RST_n again from its HCE retry helper. Keep that
 # retry pulse opt-in so it can be tested independently from host resets.
@@ -99,6 +102,7 @@ GLOBAL_DEFINES += \
 	KAIHO_FB_ORIENT=$(KAIHO_FB_ORIENT) \
 	KAIHO_BOOT_LINUX=$(KAIHO_BOOT_LINUX) \
 	KAIHO_UFS_STOCK_INIT=$(KAIHO_UFS_STOCK_INIT) \
+	KAIHO_UFS_STOCK_PRELINK=$(KAIHO_UFS_STOCK_PRELINK) \
 	KAIHO_UFS_VENDOR_PRELINK=$(KAIHO_UFS_VENDOR_PRELINK) \
 	KAIHO_UFS_RESET_DEVICE_ON_RETRY=$(KAIHO_UFS_RESET_DEVICE_ON_RETRY) \
 	KAIHO_UFS_HOST_RESET_ON_LINK_RETRY=$(KAIHO_UFS_HOST_RESET_ON_LINK_RETRY) \

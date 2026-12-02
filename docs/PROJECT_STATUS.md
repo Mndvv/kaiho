@@ -57,6 +57,28 @@ Other tested platform state is already good:
 These are measured constraints, not proof that the peer was usable before the
 cold-init sequence.
 
+## Stock-LK sequence finding
+
+The retained stock-LK trace shows that the branch at `0xffff000050f311a4`
+skips an optional pre-link block when its BSS flag is zero, but still performs
+an unguarded default sequence after HCE setup and before `DME_LINKSTARTUP`:
+
+1. Read `VS_SAVEPOWERCONTROL`, clear bit 6, and write it back.
+2. Set `PA_SCRAMBLING` (`0x1585`) to zero.
+3. Read `VS_SAVEPOWERCONTROL`, clear bits `0x0d`, and write it back.
+4. Read `VS_DEBUGCLOCKENABLE`, set bit 5, and write it back.
+
+Kaiho's prior `KAIHO_UFS_VENDOR_PRELINK=0` test skipped all four operations;
+it was therefore not an exact stock-default comparison. The `=1` path also
+performed extra UniPro power-down, local TX LCC, and MTK power-tune writes.
+Those differences mean the prior pass/fail results do not rule out the
+stock-default sequence.
+
+Kaiho now has a separate `KAIHO_UFS_STOCK_PRELINK` path that reproduces the
+four unguarded operations in trace order, with the extra vendor writes
+controlled separately. This is a source-backed next test, not a confirmed fix.
+The init-only WRAP must be built and verified before asking for a flash.
+
 ## Completed
 
 - [x] Added the MT6789 target, platform initialization, ARM64 support, timer,
@@ -77,8 +99,8 @@ cold-init sequence.
 
 ## TODO
 
-- [ ] Compare stock LK's complete post-HBA sequence with Kaiho's, especially
-  any controller/PHY setup between HBA enable and `DME_LINKSTARTUP`.
+- [ ] Build and device-test the exact stock-default pre-link sequence in an
+  init-only signed WRAP.
 - [ ] Identify and implement a source-backed UFS link-startup fix. Do not
   produce another reset-order or clock/rail guess.
 - [ ] Verify device-side peer DME reads after link startup.

@@ -588,16 +588,7 @@ static int ufs_hba_enable(void) {
     return -1;
 }
 
-/* MTK ufs_mtk_pre_link() + ufs_mtk_cfg_unipro_cg(false), recovered from
- * bl2_ext.bin's ufshcd_link_startup (0x22fd4..0x23110):
- *   DME_SET VS_UNIPROPOWERDOWNCONTROL = 0            (non-LPM)
- *   DME_SET PA_LOCAL_TX_LCC_ENABLE    = 0
- *   DME_GET/SET VS_SAVEPOWERCONTROL  &= ~(1<<6)      (no deep stall)
- *   DME_SET PA_SCRAMBLING             = 0
- *   DME_GET/SET VS_SAVEPOWERCONTROL  &= ~0x0d        (disable unipro clk gating)
- *   DME_GET/SET VS_DEBUGCLOCKENABLE  |= (1<<5)       (TX_SYMBOL_CLK_REQ_FORCE)
- *   DME_SET VS_MTK_PWRMODE_TUNE       = 0x13c        (vendor tuning) */
-#if KAIHO_UFS_VENDOR_PRELINK
+#if KAIHO_UFS_STOCK_PRELINK || KAIHO_UFS_VENDOR_PRELINK
 static void prelink_record(int rc, unsigned int bit) {
     if (rc == 0)
         return;
@@ -635,35 +626,40 @@ static void ufs_stock_phy_timing(void) {
                    t0 | (t2 << 16) | (t2 << 20) | (t0 << 8));
 }
 
-#if KAIHO_UFS_VENDOR_PRELINK
-static void ufs_pre_link(void) {
-    kaiho_status(2, "L ufs: pre-link dme");
-    prelink_record(dme_set(VS_UNIPROPOWERDOWNCONTROL, 0, 0), 0); /* non-LPM */
-    prelink_record(dme_set(PA_LOCAL_TX_LCC_ENABLE, 0, 0), 1);
-
+#if KAIHO_UFS_STOCK_PRELINK
+static void ufs_stock_pre_link(void) {
+    kaiho_status(2, "L ufs: stock pre-link");
     uint32_t spc = 0;
     int r = dme_get(VS_SAVEPOWERCONTROL, 0, &spc);
-    prelink_record(r, 2);
+    prelink_record(r, 0);
     if (r == 0) {
-        spc &= ~(1u << 6);        /* no deep stall */
-        prelink_record(dme_set(VS_SAVEPOWERCONTROL, 0, spc), 3);
+        spc &= ~(1u << 6);
+        prelink_record(dme_set(VS_SAVEPOWERCONTROL, 0, spc), 1);
     }
-    prelink_record(dme_set(PA_SCRAMBLING, 0, 0), 4);
+
+    prelink_record(dme_set(PA_SCRAMBLING, 0, 0), 2);
 
     r = dme_get(VS_SAVEPOWERCONTROL, 0, &spc);
-    prelink_record(r, 5);
+    prelink_record(r, 3);
     if (r == 0) {
-        spc &= ~0x0du;            /* RX/SYS/TX symbol-clock gating off */
-        prelink_record(dme_set(VS_SAVEPOWERCONTROL, 0, spc), 6);
+        spc &= ~0x0du;
+        prelink_record(dme_set(VS_SAVEPOWERCONTROL, 0, spc), 4);
     }
 
     uint32_t dce = 0;
     r = dme_get(VS_DEBUGCLOCKENABLE, 0, &dce);
-    prelink_record(r, 7);
+    prelink_record(r, 5);
     if (r == 0)
-        prelink_record(dme_set(VS_DEBUGCLOCKENABLE, 0, dce | (1u << 5)), 8);
+        prelink_record(dme_set(VS_DEBUGCLOCKENABLE, 0, dce | (1u << 5)), 6);
+}
+#endif
 
-    prelink_record(dme_set(VS_MTK_PWRMODE_TUNE, 0, 0x13c), 9);
+#if KAIHO_UFS_VENDOR_PRELINK
+static void ufs_pre_link(void) {
+    kaiho_status(2, "L ufs: vendor pre-link");
+    prelink_record(dme_set(VS_UNIPROPOWERDOWNCONTROL, 0, 0), 8);
+    prelink_record(dme_set(PA_LOCAL_TX_LCC_ENABLE, 0, 0), 9);
+    prelink_record(dme_set(VS_MTK_PWRMODE_TUNE, 0, 0x13c), 10);
 }
 #endif
 
@@ -676,6 +672,9 @@ static int ufs_link_startup(void) {
         g_prelink_first_rc = 0;
         kaiho_status(2, "L ufs: stock phy timing");
         ufs_stock_phy_timing();
+#if KAIHO_UFS_STOCK_PRELINK
+        ufs_stock_pre_link();
+#endif
 #if KAIHO_UFS_VENDOR_PRELINK
         ufs_pre_link();
 #endif
@@ -1275,8 +1274,9 @@ void mt_ufs_init_dump(void) {
     kaiho_status(4, line);
     snprintf(line, sizeof(line), "L init is=%x pa=%x dl=%x", is, uecpa, uecdl);
     kaiho_status(5, line);
-#if KAIHO_UFS_VENDOR_PRELINK
-    snprintf(line, sizeof(line), "L init pre=%x/%d link=%d",
+#if KAIHO_UFS_STOCK_PRELINK || KAIHO_UFS_VENDOR_PRELINK
+    snprintf(line, sizeof(line), "L init pre=s%u v%u f=%x rc=%d link=%d",
+             KAIHO_UFS_STOCK_PRELINK, KAIHO_UFS_VENDOR_PRELINK,
              g_prelink_fail, g_prelink_first_rc, g_link_rc);
 #else
     snprintf(line, sizeof(line), "L init pre=skip link=%d", g_link_rc);
