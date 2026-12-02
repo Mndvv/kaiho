@@ -2,14 +2,19 @@
  * Copyright (c) 2026 MediaTek MT6789 Rock-Kaiho
  * Boot flow orchestration — T2.3b.
  *
- *   UFS LU2 -> boot_a (Android boot image)   -> gzip Image -> decompress
- *   UFS LU2 -> vendor_boot_a (VNDRBOOT)      -> dt_table  -> raw FDT
+ *   UFS LU2 -> boot_a/boot_b (Android boot image)   -> gzip Image -> decompress
+ *   UFS LU2 -> vendor_boot_a/b (VNDRBOOT)           -> dt_table  -> raw FDT
  *   hand off to Linux via ATF MTK_SIP_KERNEL_BOOT_AARCH64 (see mt_boot.c).
+ *
+ * The slot is chosen by KAIHO_BOOT_SLOT (0 = a, 1 = b) and falls back to the
+ * other slot when the preferred one has no valid Android boot image.
  *
  * Partition byte offsets are taken from MT6789_Android_scatter.xml (UFS_LU2):
  *   lk_a          0x2d600000  ( 4 MiB)  0x2d600000..0x2da00000
  *   boot_a        0x2da00000  (64 MiB)  0x2da00000..0x31a00000
  *   vendor_boot_a 0x31a00000  (64 MiB)  0x31a00000..0x35a00000
+ *   boot_b        0x54200000  (64 MiB)  0x54200000..0x58200000
+ *   vendor_boot_b 0x58200000  (64 MiB)  0x58200000..0x5c200000
  *   userdata      0x308800000 (~10 GiB) — untouched by this flow
  *
  * LU2 logical block size is 4096 bytes.
@@ -33,8 +38,18 @@
 
 #define UFS_LU2 2
 
+/* Slot offsets from MT6789_Android_scatter.xml (linear addresses). */
 #define BOOT_A_OFF   0x2da00000ULL
 #define VBOOT_A_OFF  0x31a00000ULL
+#define BOOT_B_OFF   0x54200000ULL
+#define VBOOT_B_OFF  0x58200000ULL
+
+/* 0 = prefer slot a, 1 = prefer slot b. If the preferred slot has no valid
+ * Android boot image, the other slot is tried, so a wrong guess cannot pick
+ * an empty partition. */
+#ifndef KAIHO_BOOT_SLOT
+#define KAIHO_BOOT_SLOT 0
+#endif
 
 /* Fixed DRAM windows (kaiho maps phys 0x40000000..0x80000000 as kernel VA
  * 0xffff0000_xxxxxxxx). These sit below kaiho's own image at 0x50f00000. */
@@ -101,39 +116,48 @@ status_t kaiho_boot_linux_from_storage(void) {
     return ERR_NOT_READY;
 #endif
 
-    /* ---- read the boot image header ---- */
-    err = ufs_read_aligned(BOOT_A_OFF, sizeof(hdr), hdr);
-    if (err != NO_ERROR) {
-        char line[48];
-        snprintf(line, sizeof(line), "L hdr err=%d ocs=%x rsp=%02x hcs=%x d=%x",
-                 (int)err, (unsigned)mt_ufs_last_ocs(),
-                 (unsigned)mt_ufs_last_rsp(), (unsigned)mt_ufs_last_hcs(),
-                 (unsigned)mt_ufs_last_diag());
-        kaiho_status(3, "L boot hdr read failed");
-        kaiho_status(4, line);
-
-        /* Diagnose: zero-data TEST UNIT READY separates the command path from
-         * the data path, then retry the read once. */
-        (void)mt_ufs_testcmd(UFS_LU2);
-        snprintf(line, sizeof(line), "L tur ocs=%x rsp=%02x",
-                 (unsigned)mt_ufs_last_tur_ocs(), (unsigned)mt_ufs_last_tur_rsp());
-        kaiho_status(5, line);
-
-        err = ufs_read_aligned(BOOT_A_OFF, sizeof(hdr), hdr);
-        if (err != NO_ERROR) {
-            snprintf(line, sizeof(line), "L retry ocs=%x rsp=%02x",
-                     (unsigned)mt_ufs_last_ocs(), (unsigned)mt_ufs_last_rsp());
-            kaiho_status(5, line);
-            mt_ufs_link_dump();   /* rows 6-9: UniPro link + UIC error state */
-            return err;
+    /* ---- pick the boot slot and read its header ---- */
+    uint64_t boot_off = KAIHO_BOOT_SLOT ? BOOT_B_OFF : BOOT_A_OFF;
+    uint64_t vboot_off = KAIHO_BOOT_SLOT ? VBOOT_B_OFF : VBOOT_A_OFF;
+    int tried_alt = 0;
+    for (;;) {
+        err = ufs_read_aligned(boot_off, sizeof(hdr), hdr);
+        if (err == NO_ERROR && memcmp(hdr, "ANDROID!", 8) == 0)
+            break;
+        if (tried_alt) {
+            if (err != NO_ERROR)
+                return err;
+            kaiho_status(3, "L no Android boot image");
+            dprintf(CRITICAL, "boot: no ANDROID! in slot a or b\n");
+            return ERR_NOT_FOUND;
         }
-        kaiho_status(5, "L retry read OK");
-    }
-    if (memcmp(hdr, "ANDROID!", 8) != 0) {
-        kaiho_status(3, "L boot_a not ANDROID!");
-        dprintf(CRITICAL, "boot: boot_a magic %02x%02x%02x%02x\n",
-                hdr[0], hdr[1], hdr[2], hdr[3]);
-        return ERR_NOT_FOUND;
+        if (err != NO_ERROR) {
+            char line[48];
+            snprintf(line, sizeof(line), "L hdr err=%d ocs=%x rsp=%02x hcs=%x d=%x",
+                     (int)err, (unsigned)mt_ufs_last_ocs(),
+                     (unsigned)mt_ufs_last_rsp(), (unsigned)mt_ufs_last_hcs(),
+                     (unsigned)mt_ufs_last_diag());
+            kaiho_status(3, "L boot hdr read failed");
+            kaiho_status(4, line);
+
+            /* Diagnose: zero-data TEST UNIT READY separates the command path
+             * from the data path, then retry the read once. */
+            (void)mt_ufs_testcmd(UFS_LU2);
+            snprintf(line, sizeof(line), "L tur ocs=%x rsp=%02x",
+                     (unsigned)mt_ufs_last_tur_ocs(), (unsigned)mt_ufs_last_tur_rsp());
+            kaiho_status(5, line);
+
+            err = ufs_read_aligned(boot_off, sizeof(hdr), hdr);
+            if (err == NO_ERROR && memcmp(hdr, "ANDROID!", 8) == 0)
+                break;
+            kaiho_status(5, "L retry read failed");
+        }
+        /* The preferred slot is empty or unreadable: use the other one so a
+         * wrong slot guess cannot pick an empty partition. */
+        boot_off = (boot_off == BOOT_A_OFF) ? BOOT_B_OFF : BOOT_A_OFF;
+        vboot_off = (vboot_off == VBOOT_A_OFF) ? VBOOT_B_OFF : VBOOT_A_OFF;
+        tried_alt = 1;
+        kaiho_status(6, boot_off == BOOT_B_OFF ? "L trying slot b" : "L trying slot a");
     }
 
     uint32_t hver = rd32(hdr + 40);
@@ -142,9 +166,9 @@ status_t kaiho_boot_linux_from_storage(void) {
     uint32_t ramdisk_size = rd32(hdr + 12);
     if (hver < 3)
         ramdisk_size = rd32(hdr + 16);
-    dprintf(CRITICAL, "boot: ANDROID! hver=%u page=%u kernel=%u ramdisk=%u\n",
-            hver, page, kernel_size, ramdisk_size);
-    kaiho_status(3, "L boot_a parsed");
+    dprintf(CRITICAL, "boot: ANDROID! slot=%c hver=%u page=%u kernel=%u ramdisk=%u\n",
+            boot_off == BOOT_B_OFF ? 'b' : 'a', hver, page, kernel_size, ramdisk_size);
+    kaiho_status(3, boot_off == BOOT_B_OFF ? "L boot_b parsed" : "L boot_a parsed");
 
     if (kernel_size == 0 || kernel_size > 0x04000000u) {
         kaiho_status(4, "L bad kernel size");
@@ -154,7 +178,7 @@ status_t kaiho_boot_linux_from_storage(void) {
     /* ---- read the (possibly compressed) kernel into staging ---- */
     uint8_t *staging = (uint8_t *)pa_to_kva(STAGING_PA);
     kaiho_status(4, "L reading kernel...");
-    err = ufs_read_aligned(BOOT_A_OFF + page, kernel_size, staging);
+    err = ufs_read_aligned(boot_off + page, kernel_size, staging);
     if (err != NO_ERROR) {
         kaiho_status(5, "L kernel read failed");
         return err;
@@ -196,7 +220,7 @@ status_t kaiho_boot_linux_from_storage(void) {
     size_t dtb_copied = 0;
     {
         static uint8_t vhdr[4096] __attribute__((aligned(64)));
-        err = ufs_read_aligned(VBOOT_A_OFF, sizeof(vhdr), vhdr);
+        err = ufs_read_aligned(vboot_off, sizeof(vhdr), vhdr);
         if (err == NO_ERROR && memcmp(vhdr, "VNDRBOOT", 8) == 0) {
             uint32_t vpage = rd32(vhdr + 12);
             uint32_t vrsize = rd32(vhdr + 24);
@@ -208,7 +232,7 @@ status_t kaiho_boot_linux_from_storage(void) {
                     vpage, vrsize, dtb_size, dtb_off);
             if (dtb_size && dtb_size < 0x100000) {
                 uint8_t *tmp = (uint8_t *)pa_to_kva(STAGING_PA);
-                err = ufs_read_aligned(VBOOT_A_OFF + dtb_off, dtb_size, tmp);
+                err = ufs_read_aligned(vboot_off + dtb_off, dtb_size, tmp);
                 if (err == NO_ERROR) {
                     size_t ts = 0;
                     const void *fdt = bootimg_find_fdt(tmp, dtb_size, &ts);

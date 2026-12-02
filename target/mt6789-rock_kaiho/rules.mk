@@ -38,6 +38,10 @@ KAIHO_FB_ORIENT ?= 0
 # never interferes with the bring-up console.
 KAIHO_BOOT_LINUX ?= 0
 
+# Which Android boot slot to boot: 0 = slot a, 1 = slot b. If the preferred
+# slot holds no valid Android boot image the other slot is used.
+KAIHO_BOOT_SLOT ?= 0
+
 # Evidence-gated UFS cold initialization. When enabled, mt_ufs verifies the
 # existing power/clocks, uses the stock LK legacy-SiP device reset once, then
 # applies the stock DT-mapped HCI/UniPro/crypto resets in Linux's order before
@@ -111,6 +115,7 @@ GLOBAL_DEFINES += \
 	KAIHO_FB_CALIB=$(KAIHO_FB_CALIB) \
 	KAIHO_FB_ORIENT=$(KAIHO_FB_ORIENT) \
 	KAIHO_BOOT_LINUX=$(KAIHO_BOOT_LINUX) \
+	KAIHO_BOOT_SLOT=$(KAIHO_BOOT_SLOT) \
 	KAIHO_UFS_STOCK_INIT=$(KAIHO_UFS_STOCK_INIT) \
 	KAIHO_UFS_STOCK_PRELINK=$(KAIHO_UFS_STOCK_PRELINK) \
 	KAIHO_UFS_VENDOR_PRELINK=$(KAIHO_UFS_VENDOR_PRELINK) \
