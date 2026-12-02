@@ -21,16 +21,27 @@ running through early LK initialization; storage and OS boot remain blocked.
 ## Latest device evidence
 
 The latest tested init-only WRAP was
-`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-no-calib-init-only-test.bin`
+`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-no-stage-debug-init-only-test.bin`
 (SHA-256
-`0c4f21cdcda44b5ac865a75b011f09b91d3b2717f6247066fc46bb7fedcf0cdd`). Its
-pre-HBA snapshot reported `HCS=0x10f`, `HCE=1`, `IS=0`, and peer-read mask
-`m=0`: none of the three guarded `DME_PEER_GET` reads succeeded. HCS bit 0
-reports device-present and bit 3 reports UIC-command-ready, but those local
-status bits did not establish that peer DME attributes were accessible. The
-individual return-code/value rows were still obscured by colored stage bands.
-The image had `KAIHO_FB_CALIB=0`, so the bands came from the separate stage
-debug path, not the calibration overlay.
+`8b763d5400049af493466a5dadba8d12b5d0a3ca29a7715b84b19fdacfed3b8b`). Its
+pre-HBA snapshot reported `HCS=0x10f`, `HCE=1`, `IS=0`, `m=0`,
+`rc=8/8/8`, and values `ffffffff/ffffffff/ffffffff`. Linux UFSHCI defines
+UIC result `0x08` as `UIC_CMD_RESULT_PEER_COMM_FAILURE`
+([header](https://github.com/torvalds/linux/blob/master/include/ufs/ufshci.h)).
+These were completed DME peer reads rejected for peer communication failure,
+not invalid-attribute results; `m=0` is expected and `ffffffff` values are the
+driver's untouched sentinels.
+
+The probe runs before this attempt's HBA/reset and LINKSTARTUP. It establishes
+that peer communication failed at that snapshot, despite HCS reporting
+DEVICE_PRESENT/UIC-ready and the MTK probe's decoded link-up state. Since no
+LINKSTARTUP had yet been issued in this init sequence, this does not establish
+whether a pre-HBA peer read should succeed or explain the later startup
+failure. It does establish that the local status/probe indications alone do
+not prove peer commands work. The MTK probe value changed from `0x21100001`
+to `0x21100081`; only an undecoded bit differs. Do not infer meaning from
+that bit. After cold init, LINKSTARTUP still fails with `HCS=0x8`, `IS=0x4`,
+and `UECPA=0x80000010`; no UTP or Linux handoff occurred.
 
 The same test still failed at UIC command `0x16` (`DME_LINKSTARTUP`), without
 completion, with `HCS=0x8`, `IS=0x4`, and `UECPA=0x80000010`. The stock-default
@@ -38,7 +49,7 @@ DME setup completed without reported errors (`pre=s1 v0 f=0 rc=0`). The MTK
 probe showed:
 
 ```text
-before init:        0x21100001  -> VS_LINK_UP,   VS_HCE_BASE
+before init:        0x21100081  -> VS_LINK_UP,   VS_HCE_BASE
 after HBA enable:  0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
 after LINKSTARTUP: 0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
 ```
@@ -125,7 +136,7 @@ bands obscured the per-attribute rows. This identified `KAIHO_FB_MARKER` as
 covering both framebuffer text support and stage diagnostics; simply
 disabling it would also remove the on-screen text.
 
-## Next candidate (built, not yet tested)
+## No-stage-debug diagnostic (tested)
 
 `rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-no-stage-debug-init-only-test.bin`
 keeps `KAIHO_FB_MARKER=1` for on-screen text, but sets the new
@@ -133,9 +144,12 @@ keeps `KAIHO_FB_MARKER=1` for on-screen text, but sets the new
 `8b763d5400049af493466a5dadba8d12b5d0a3ca29a7715b84b19fdacfed3b8b`.
 The 123,864-byte LK payload SHA-256 is
 `0422ad271421e5a9f5080d5953ba3a2fc339e0a43ab1b600430d25004a3273d8`.
-The stage bands and calibration colors are disabled, while status text,
-panic, and fault rendering remain enabled. This is still diagnostic only; it
-is not expected to boot Linux and stops before UTP or OS handoff.
+User-tested result: `L pre-peer h=10f/1 is=0 m=0`,
+`L pre-peer rc=8/8/8`, and
+`L peer val=ffffffff/ffffffff/ffffffff`. Disabling the stage bands exposed the
+specific result: each read returns PEER_COMM_FAILURE before the attempt's
+LINKSTARTUP. The image is still diagnostic only; it does not reach UTP or OS
+handoff.
 
 Expected diagnostic rows:
 
@@ -172,9 +186,12 @@ without issuing the commands.
 
 - [x] Capture pre-HBA HCS/HCE and issue guarded, read-only peer DME reads. The
   HCS device-present bit was set, but all three peer reads failed (`m=0`).
-- [ ] Read the peer probe's individual return codes and values using the
-  no-stage-debug init-only candidate, then decide whether the UIC result
-  identifies a specific next hardware/protocol hypothesis.
+- [x] Read the pre-HBA peer probe's individual return codes and values:
+  all three return UIC result 8 (`PEER_COMM_FAILURE`) before HBA/reset.
+- [ ] Compare the inherited pre-HBA state and stock BL2/LK `DME_LINKSTARTUP`
+  path; determine what the available source says about peer-DME reads before
+  startup. Do not repeat the failed UIC reset ladder, generic host-reset,
+  clock, rail, or retry variants without a source-backed distinction.
 - [ ] Verify device-side peer DME reads after link startup.
 - [ ] Verify zero-data UTP command and `boot_a` reads; diagnose descriptor or
   transfer issues only after the peer is reachable.

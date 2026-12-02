@@ -23,24 +23,18 @@ device's LK stage and eventually boot a headless Linux system from UFS.
 ## Current blocker
 
 UFS link startup fails during `DME_LINKSTARTUP`: after HBA enable, the host
-reports UIC error without completion or `DEVICE_PRESENT`. The latest init-only
-test successfully ran the stock-LK default DME setup (`pre=s1 v0 f=0 rc=0`)
-but did not recover the link: the MTK probe was UP before initialization, then
-DOWN both after HBA enable and after all LINKSTARTUP attempts. The follow-up
-candidate that skipped Kaiho's extra `XOUFS_CTRL` bit-7 write produced the
-same failure and the same decoded link state; only an undocumented probe bit
-changed. The write is not a sufficient cause. No tested build has reached a
-UTP storage transfer or Linux handoff. The pre-HBA probe reported
-`HCS=0x10f`, `HCE=1`, `IS=0`, but
-`m=0` for all three peer reads: the device-present status bit does not prove a
-peer responds to DME commands. Its individual return-code/value rows were
-still obscured by colored stage bands. The prior retest had calibration off,
-but stage bands use a separate switch. Both color diagnostics now default
-off; stage bands remain available with `KAIHO_FB_STAGE_DEBUG=1`, and
-calibration with `KAIHO_FB_CALIB=1`. A rebuilt init-only diagnostic with both
-disabled is available for a focused retest; see
-[project status](docs/PROJECT_STATUS.md). It is intended to expose the
-obscured return-code/value rows, not as a Linux-boot candidate.
+reports UIC error without completion or `DEVICE_PRESENT`. The latest
+no-stage-color diagnostic captured the pre-HBA peer-read results:
+`HCS=0x10f`, `HCE=1`, `IS=0`, `m=0`, `rc=8/8/8`, and values
+`ffffffff/ffffffff/ffffffff`. UIC result 8 is `PEER_COMM_FAILURE`, not an
+invalid-attribute response. The reads ran before this attempt's HBA/reset and
+LINKSTARTUP: they show no peer communication at that snapshot, but do not
+establish whether peer reads should succeed before LINKSTARTUP or explain why
+the later startup fails. HCS and the MTK probe's decoded link-up field are not
+proof that peer commands work. No tested build has reached a UTP storage
+transfer or Linux handoff. The latest result and its implications are in
+[project status](docs/PROJECT_STATUS.md); don't reflash the same diagnostic
+unchanged.
 
 ## Build
 
