@@ -77,7 +77,13 @@ stock-default sequence.
 Kaiho now has a separate `KAIHO_UFS_STOCK_PRELINK` path that reproduces the
 four unguarded operations in trace order, with the extra vendor writes
 controlled separately. This is a source-backed next test, not a confirmed fix.
-The init-only WRAP must be built and verified before asking for a flash.
+Built the init-only signed-WRAP candidate
+`rock-kaiho-ufs-stock-default-dme-sequence-init-only-test.bin` (2,792,544
+bytes; SHA-256
+`e010e046327eec581e5c60bc01d793c17cf794a4e32ae643b4af97424ff9b4d6`).
+The WRAP package was reproduced byte-for-byte, stock hashes and patches
+verified, and the embedded LK payload checked against the build. It has not
+been flashed; its outcome remains unknown.
 
 ## Completed
 
@@ -99,8 +105,8 @@ The init-only WRAP must be built and verified before asking for a flash.
 
 ## TODO
 
-- [ ] Build and device-test the exact stock-default pre-link sequence in an
-  init-only signed WRAP.
+- [ ] Device-test `rock-kaiho-ufs-stock-default-dme-sequence-init-only-test.bin`
+  and record the screen output/hash.
 - [ ] Identify and implement a source-backed UFS link-startup fix. Do not
   produce another reset-order or clock/rail guess.
 - [ ] Verify device-side peer DME reads after link startup.

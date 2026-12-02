@@ -7,8 +7,9 @@
  * opt-in KAIHO_UFS_STOCK_INIT path runs evidence-gated cold initialization:
  * verify inherited power/clock prerequisites, pulse device RST_n through the
  * stock SiP ABI, reset the DT-mapped host domains, enable HCE with bounded
- * retries, apply stock LK's direct-register timing setup, optionally run the
- * vendor pre-link DME sequence, issue DME_LINKSTARTUP, then program the lists.
+ * retries, apply stock LK's direct-register timing and default DME setup,
+ * optionally add vendor pre-link writes, issue DME_LINKSTARTUP, then program
+ * the lists.
  * It does not request HS-G3;
  * power-mode negotiation belongs after NOP/device discovery.
  *
@@ -298,7 +299,7 @@ static uint32_t g_uic_err_uecn;
 static uint32_t g_uic_err_uect;
 static uint32_t g_uic_err_uecdme;
 static uint32_t g_pwr_uic_rc;   /* UICARG2 result code of the PA_PWRMODE DME_SET */
-static uint32_t g_prelink_fail; /* bitmask of failed vendor pre-link operations */
+static uint32_t g_prelink_fail; /* bitmask of failed pre-link operations */
 static int g_prelink_first_rc;
 static int g_link_rc;
 static uint32_t g_link_hcs;

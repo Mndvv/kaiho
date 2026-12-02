@@ -41,7 +41,7 @@ KAIHO_BOOT_LINUX ?= 0
 # existing power/clocks, uses the stock LK legacy-SiP device reset once, then
 # applies the stock DT-mapped HCI/UniPro/crypto resets in Linux's order before
 # HCE. Before each LINKSTARTUP, it applies the stock LK direct-register timing
-# setup and optionally the vendor pre-link DME sequence, then programs the
+# and default DME setup, with optional vendor DME additions, then programs the
 # request lists. It never uses BL2's direct PERICFG reset branch. Keep this off
 # unless explicitly building it.
 KAIHO_UFS_STOCK_INIT ?= 0
