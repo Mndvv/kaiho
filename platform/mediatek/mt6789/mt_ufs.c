@@ -299,6 +299,20 @@ static uint32_t g_uic_err_uecn;
 static uint32_t g_uic_err_uect;
 static uint32_t g_uic_err_uecdme;
 static uint32_t g_pwr_uic_rc;   /* UICARG2 result code of the PA_PWRMODE DME_SET */
+/* Link-startup handshake trace. UFSHCI reports a UIC command either as
+ * UIC_COMMAND_COMPL (result code in UICARG2[7:0]) or, when the PA aborts it,
+ * as UIC_ERROR with no completion. Sampling the wait window records which
+ * happened and when, so a failure can be attributed to the handshake stage. */
+static uint32_t g_ls_first_is;      /* first non-zero IS sample in the wait */
+static uint32_t g_ls_first_hcs;     /* HCS at that sample */
+static uint32_t g_ls_first_us;      /* time of that sample, microseconds */
+static uint32_t g_ls_seen_is;       /* OR of every IS sample seen */
+static uint32_t g_ls_err_is;        /* IS sample that first carried UIC_ERROR */
+static uint32_t g_ls_err_us;
+static uint32_t g_ls_err_hcs;
+static uint32_t g_ls_compl_us;      /* time UIC_COMMAND_COMPL arrived, 0xffffffff if never */
+static uint32_t g_ls_rc;            /* UICARG2[7:0] of the completion, if any */
+static uint32_t g_ls_traced;        /* first LINKSTARTUP attempt is the one traced */
 static uint32_t g_prelink_fail; /* bitmask of failed pre-link operations */
 static int g_prelink_first_rc;
 static int g_link_rc;
@@ -454,6 +468,22 @@ static int uic_send(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3) {
     g_last_uic_rc = 0xff;
     g_last_uic_phase = 0;
     g_uic_err_valid = 0;
+    /* LINKSTARTUP is the command whose outcome the bring-up depends on, so its
+     * wait window is sampled and a PA error there is not treated as final until
+     * the completion bit has had its chance to arrive. */
+    const int trace_ls = (cmd == UIC_CMD_DME_LINK_STARTUP && !g_ls_traced);
+    if (trace_ls) {
+        g_ls_traced = 1;
+        g_ls_first_is = 0;
+        g_ls_first_hcs = 0;
+        g_ls_first_us = 0;
+        g_ls_seen_is = 0;
+        g_ls_err_is = 0;
+        g_ls_err_us = 0;
+        g_ls_err_hcs = 0;
+        g_ls_compl_us = 0xffffffffu;
+        g_ls_rc = 0xff;
+    }
     if (!(ureg(REG_HCS) & HCS_UCRDY)) {
         g_last_uic_phase = 1;
         return -1;
@@ -476,9 +506,20 @@ static int uic_send(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3) {
     uwreg(REG_UICARG3, a3);
     uwreg(REG_UICCMD, cmd & 0xff);
 
+    uint32_t err_is = 0;
+    uint32_t err_us = 0;
+    uint32_t err_hcs = 0;
     for (uint32_t i = 0; i < 2000; i++) {
         uint32_t is = ureg(REG_IS);
-        if (is & UIC_ERROR_MASK) {
+        if (trace_ls) {
+            g_ls_seen_is |= is;
+            if (is && !g_ls_first_is) {
+                g_ls_first_is = is;
+                g_ls_first_hcs = ureg(REG_HCS);
+                g_ls_first_us = i * 100u;
+            }
+        }
+        if (is & UIC_FATAL_MASK) {
             g_last_uic_phase = 3;
             uic_capture_error(is);
             uwreg(REG_IS, is);
@@ -491,9 +532,37 @@ static int uic_send(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3) {
              * command can still have been rejected by the UniPro. */
             g_last_uic_rc = ureg(REG_UICARG2) & 0xffu;
             g_last_uic_phase = 4;
+            if (trace_ls) {
+                g_ls_compl_us = i * 100u;
+                g_ls_rc = g_last_uic_rc;
+            }
             return g_last_uic_rc ? (int)g_last_uic_rc : 0;
         }
+        if (is & IS_UIC_ERROR) {
+            if (!trace_ls) {
+                g_last_uic_phase = 3;
+                uic_capture_error(is);
+                uwreg(REG_IS, is);
+                return -2;
+            }
+            /* Record the first PA error and keep waiting: the controller can
+             * raise UIC_ERROR while the command still completes later. */
+            if (!err_is) {
+                err_is = is;
+                err_us = i * 100u;
+                err_hcs = ureg(REG_HCS);
+                g_ls_err_is = is;
+                g_ls_err_us = err_us;
+                g_ls_err_hcs = err_hcs;
+            }
+            uwreg(REG_IS, is);
+        }
         ufs_udelay(100);
+    }
+    if (err_is) {
+        g_last_uic_phase = 3;
+        uic_capture_error(err_is);
+        return -2;
     }
     g_last_uic_phase = 5;
     return -3;
@@ -1409,6 +1478,22 @@ void mt_ufs_init_dump(void) {
         kaiho_status(20, "L peer val=skip");
     }
 #endif
+    /* LINKSTARTUP wait-window trace: first non-zero IS and the HCS at that
+     * instant, every IS bit seen, the first PA error, and whether a UIC
+     * completion ever arrived (and its result code). */
+    snprintf(line, sizeof(line), "L ls f=%x h=%x t=%u",
+             g_ls_first_is, g_ls_first_hcs, g_ls_first_us / 1000u);
+    kaiho_status(21, line);
+    snprintf(line, sizeof(line), "L ls seen=%x e=%x t=%u",
+             g_ls_seen_is, g_ls_err_is, g_ls_err_us / 1000u);
+    kaiho_status(22, line);
+    if (g_ls_compl_us != 0xffffffffu) {
+        snprintf(line, sizeof(line), "L ls c=%u rc=%x",
+                 g_ls_compl_us / 1000u, g_ls_rc);
+        kaiho_status(23, line);
+    } else {
+        kaiho_status(23, "L ls c=none");
+    }
 }
 
 /* Dump the UniPro link state + UIC error codes on screen (diagnostic).

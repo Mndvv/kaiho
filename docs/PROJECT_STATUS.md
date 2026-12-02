@@ -109,6 +109,44 @@ LINKSTARTUP and record whether `IS.UIC_LINK_STARTUP` (`0x100`) or
 `UIC_LINK_STARTUP` separates "PA started and the device never answered" from
 "PA never started".
 
+## Link-startup wait-window trace (candidate)
+
+`uic_send()` now records what happens inside the `DME_LINKSTARTUP` wait
+instead of only the terminal state. For the first LINKSTARTUP attempt it
+samples every 100 µs and keeps: the first non-zero `IS` with `HCS` and time,
+the OR of all `IS` samples, the first `UIC_ERROR` sample, and whether
+`UIC_COMMAND_COMPL` ever arrived (with `UICARG2[7:0]`). A PA error no longer
+ends that wait immediately; the poll runs to its normal 200 ms limit so a late
+completion is visible. Other commands and all retry attempts keep the previous
+behaviour (immediate `-2` on error).
+
+On-screen rows (below the existing diagnostics):
+
+```text
+L ls f=<is> h=<hcs> t=<ms>     first non-zero IS, HCS there, time
+L ls seen=<or> e=<is> t=<ms>   all IS bits seen, first error sample, time
+L ls c=<ms> rc=<code> | c=none completion time and UIC result, or no completion
+```
+
+Reading it: `seen` without bit `0x100` (`UIC_LINK_STARTUP`) means the PA never
+signalled link-startup progress before the error; `seen` with `0x100` means it
+did progress and the failure is downstream. A non-zero `rc` with a completion
+time means the command finished and the earlier immediate-error return was a
+false negative.
+
+**Candidate:** `rock-kaiho-ufs-ls-handshake-trace-init-only-test.bin`, built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_UFS_STOCK_INIT=1
+KAIHO_UFS_STOCK_PRELINK=1 KAIHO_UFS_VENDOR_PRELINK=0
+KAIHO_UFS_RESET_DEVICE_ON_RETRY=1 KAIHO_UFS_HOST_RESET_ON_LINK_RETRY=0
+KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE=0 KAIHO_UFS_MTK_DEBUG_PROBE=1
+KAIHO_UFS_MTK_XOUFS_CLK_CG=0 KAIHO_UFS_PRE_HBA_PEER_PROBE=0
+KAIHO_UFS_INIT_ONLY=1 DEBUG=1`. LK payload 123,864 bytes (SHA-256
+`8a0b4694323e0c5d221134957ae288f66d37d3b5e2f340edee375d3f92d9d4d9`), signed
+WRAP 2,792,544 bytes (SHA-256
+`c7c0dbaaea82181167a5b6fabb1d641aefb2bfe036a21e02b1090dba93e7905c`). The
+packager verified the stock hashes and expected patches, the embedded payload
+matches `lk.bin`, and the partition padding is `0xff`. No device result yet.
+
 ## Stock-LK sequence finding
 
 The retained stock-LK trace shows that the branch at `0xffff000050f311a4`
@@ -229,9 +267,10 @@ without issuing the commands.
   path; determine what the available source says about peer-DME reads before
   startup. Answer: they cannot succeed while the link is down, so the
   `rc=8/8/8` snapshots are not evidence either way.
-- [ ] Observe the link-startup handshake itself (`IS`/`HCS` sampling for
-  `UIC_LINK_STARTUP`/`UIC_POWER_MODE` vs `UIC_ERROR`) before any new
-  sequence change. Do not repeat the failed UIC reset ladder, generic
+- [ ] Observe the link-startup handshake itself with the built
+  `rock-kaiho-ufs-ls-handshake-trace-init-only-test.bin` (rows `L ls ...`):
+  whether `UIC_LINK_STARTUP` (`0x100`) is ever seen, and whether the command
+  completes late. Do not repeat the failed UIC reset ladder, generic
   host-reset, clock, rail, or retry variants without a source-backed
   distinction.
 - [ ] Verify device-side peer DME reads after link startup.
