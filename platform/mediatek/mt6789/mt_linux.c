@@ -271,6 +271,32 @@ status_t kaiho_boot_linux_from_storage(void) {
         kaiho_status(2, "L UFS ok");
     }
 
+    /* A successful init only proves the register writes were accepted; ask the
+     * device itself before the GPT or any partition read. If it does not
+     * answer, rebuild the controller once and ask again. */
+    {
+        char line[56];
+        uint32_t tur = mt_ufs_testcmd(UFS_LU2);
+        snprintf(line, sizeof(line), "L link chk ocs=%x is=%x dbr=%x",
+                 (unsigned)tur, (unsigned)mt_ufs_last_is(),
+                 (unsigned)mt_ufs_last_dbr());
+        kaiho_status(3, line);
+        if (tur != 0) {
+            int rrc = mt_ufs_recover();
+            uint32_t tur2 = rrc == 0 ? mt_ufs_testcmd(UFS_LU2) : 0xffu;
+            snprintf(line, sizeof(line), "L link rec rc=%d ocs=%x",
+                     rrc, (unsigned)tur2);
+            kaiho_status(4, line);
+            if (tur2 != 0) {
+                dprintf(CRITICAL, "boot: UFS device not ready after recovery\n");
+                mt_ufs_init_dump();
+                return ERR_NOT_READY;
+            }
+        } else {
+            kaiho_status(4, "L link dev ready");
+        }
+    }
+
 #if KAIHO_UFS_INIT_ONLY
     kaiho_status(3, "L UFS init-only: no UTP");
     mt_ufs_init_dump();

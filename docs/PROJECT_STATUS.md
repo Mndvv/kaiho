@@ -12,12 +12,61 @@
 | LK early initialization and on-screen diagnostics | Working; tested without panic or boot loop |
 | UFS link startup | Working (`DME_LINKSTARTUP` completes after `UIC_ERROR`) |
 | UFS peer access / UTP storage reads | Working; boot/kernel/DTB reads succeed |
-| Linux kernel handoff | Reached; kernel is entered and resets before userspace |
+| Linux kernel handoff | SMC reaches ATF; `0xC2000115` is answered SMC_UNK (wrong id), fixed in the SIP-id test |
 | Linux userspace / root filesystem | Not reached |
 
 Do not describe the device as booting Linux. The verified result is Kaiho
 running through early LK initialization and handing the kernel an image it
 still fails to run to userspace.
+
+## SIP probe (2026-12-03, fourth candidate)
+
+`rock-kaiho-ufs-sipid-test.bin` on device: row 11 `L smc c200 ret=ffffffff`
+for `0xC2000200`, and **no** row for the `0xC2000115` fallback — so the modern
+id is unregistered and the legacy call did not return (hang or accepted call
+that never came back). The label bug: both ids print `c200`, since only the
+top half was formatted.
+
+**Candidate:** `rock-kaiho-ufs-sip-probe-test.bin` (SHA-256
+`442f46d9246410fd9141554ecc2d1cf7c3b02e4bb4bad85ce21b786d1a48f39d`).
+`mt_boot.c` now probes, one row each, in this order: `0x8200ff03`
+(SIP_SVC_VERSION), `0x8200ff00` (SIP_SVC_CALL_COUNT), `0xC2000115`,
+`0xC2000200` — labelled `L smc ver=… / cnt=… / 0115=… / 0200=…`.
+
+Reading it: `ver`/`cnt` not `ffffffff` = MTK SIP is alive, so only the id is
+wrong; `cnt` = 0 = no MTK SIP calls registered; all four `ffffffff` = SIP is
+dead or filtered and LK must enter the kernel itself (no ATF handoff), which
+needs an identity-mapped trampoline because LK's live MMU has no mapping for
+the kernel's physical entry.
+
+## SIP id (2026-12-03, third candidate)
+
+Device evidence from `rock-kaiho-ufs-atf-checkpoint-test.bin` (slot b, the
+`KAIHO_BOOT_CHAINLOAD=0` personality): the screen ends at `L DTB ready ->
+booting` and shows the flow-returned row, so the SMC **came back**; with
+`CHAINLOAD=0` LK then just idles ("stuck"). `L prv none` is expected there —
+row 10 describes the *previous* boot, and no later boot happened.
+
+Root cause candidate: the id. `0xC2000115` is the mt6795-era SIP; MTK ATF
+registers the kernel-boot call as `MTK_SIP_KERNEL_BOOT_AARCH64 = 0xC2000200`
+(`plat/mediatek/common/mtk_sip_svc.{c,h}`, AARCH32 `0x82000200`). An id that
+is not in the handler table is answered with `SMC_UNK`, which is exactly the
+return-into-LK behaviour seen.
+
+**Candidate:** `rock-kaiho-ufs-sipid-test.bin` (SHA-256
+`1959f07dbc590f9aa8d810b4ea190d49ec965a8a21081f08a75ffc6715a98a89`). `mt_boot.c`
+now calls `0xC2000200` and, only if ATF answers `SMC_UNK`, retries the legacy
+id once (a handled call consumes ATF's one-shot boot flag, so retries are only
+safe on `SMC_UNK`). Both results are printed on the same boot — row 11/12
+`L smc 0200 ret=...` — instead of relying on the SRAM record surviving, which
+the preloader may rewrite at every boot.
+
+Read the ret code: `ffffffff`/`fffffffe` = id not registered; `00000000` = ATF
+handled it but did not jump (boot flag already consumed); anything else is
+ATF's own error. If ATF now boots the kernel and the screen panics with
+`FAR=0x40000000`, the next problem is that LK's live MMU has no identity
+mapping for the kernel's physical entry (ATF resumes the kernel with LK's EL1
+state; a plain SMC return does not reset TTBR0/TCR/SCTLR).
 
 ## ATF handoff checkpoint (2026-12-03, second candidate)
 
@@ -480,7 +529,71 @@ Existing tools are already installed and should be reused:
 - Keep candidate SHA-256 values with test reports and do not reflash failed
   candidates unchanged.
 
-## Useful references
+## SIP probe result: no ATF service at all (2026-12-03)
+
+Tested `rock-kaiho-ufs-sip-probe-test.bin`
+(`442f46d9246410fd9141554ecc2d1cf7c3b02e4bb4bad85ce21b786d1a48f39d`).
+The screen showed
+
+```
+smc ver=ffffffff
+smc cnt=ffffffff
+```
+
+`SIP_SVC_VERSION` (0x8200ff03) is answered with `SMC_UNK` as well, so this ATF
+registers no SIP service at all — it is not "only the kernel-boot id is
+wrong". No SMC id can enter the kernel on this device.
+
+## Direct kernel entry from LK (candidate `rock-kaiho-ufs-direct-entry-test.bin`)
+
+`kaiho_boot_linux()` now probes five ids (PSCI_VERSION 0x84000000, the two SIP
+service ids, then 0xC2000115 and 0xC2000200 — one screen row each, row 10..14)
+and then enters the kernel itself instead of waiting for a handoff:
+
+- `mt_boot.c`: copies `kaiho_entry_trampoline` to `KAIHO_TRAMPOLINE_PA`
+  (0x48000000, free DRAM above the DTB and below the 0x48080000 console),
+  patches in the kernel entry and DTB physical addresses, cleans the page,
+  sets `VBAR_EL1` to that *physical* address and clears `SCTLR_EL1` M/C/I.
+  The next fetch is unmapped, faults, and the exception lands in the trampoline
+  with translation off.
+- `mt_boot_entry.S`: 2 KiB all-slots vector page, PC-relative, which loads
+  entry/dtb and `br`s to the kernel with x0 = DTB, x1..x3 = 0 (arm64 boot
+  protocol). Same fault-on-MMU-switch mechanism as `arch/arm64/start.S`
+  `arm64_enable_mmu`/`trampoline_vbar`, mirrored in the other direction.
+- Flush range fixed to start at `KAIHO_KERNEL_PA` (0x40000000, 96 MiB), not at
+  `entry_pa`: the Image header and the first 512 KiB of text sit below the
+  entry and were never cleaned before.
+
+Screen row 15 reads `L direct entry -> kernel`. If the board resets instead,
+`L prv cp=6 arg=...` still records the pre-handoff breadcrumb.
+
+## UFS link check + recovery (2026-12-03)
+
+The `direct-entry-test` boot failed before any partition read: `L misc: e=-13`
+and `L no gpt, scatter offs` mean every `READ(10)` timed out. With
+`KAIHO_UFS_STOCK_INIT=0` the init only programs the lists and returns, and one
+timeout left `UTRDLDBR` set with the list still running, so every later
+command failed the same way.
+
+- `mt_ufs.c`: a timeout (or UIC error) now records `UTRDLDBR`/`HCS` in
+  `g_last_dbr`, clears `IS` and halts the request list before returning.
+- `mt_ufs_recover()`: stop lists -> `HCE` off/on -> `LINKSTARTUP` -> reprogram
+  the UTRL/UTMRL/PRDT -> peer probe. `mt_ufs_read()` retries the failing chunk
+  once after one rebuild.
+- `mt_linux.c`: after `mt_ufs_init()` it issues `TEST UNIT READY` to LU2 and
+  shows `L link chk ocs=.. is=.. dbr=..`, then `L link rec rc=.. ocs=..`; boot
+  aborts with `ERR_NOT_READY` if the device still does not answer, instead of
+  falling back to scatter offsets.
+
+Candidate `rock-kaiho-ufs-linkcheck-coldinit-test.bin` (2,792,544 B, SHA-256
+`268a0758f1ee02434e3e6e6bf5a9efa6107511364fd09d025c0c6011cb0a19e2`) built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_UFS_STOCK_INIT=1 DEBUG=1`.
+
+Note: `build-mt6789-rock_kaiho/config.h` had been left on the chainload config
+(`KAIHO_BOOT_CHAINLOAD=1`, `KAIHO_BOOT_LINUX=0`); always pass the WRAP flags on
+the command line.
+
+
 
 - [POCO M5 device tree](https://github.com/picasso09/device_xiaomi_rock)
 - [Xiaomi kernel source, `rock-u-oss`](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/rock-u-oss)

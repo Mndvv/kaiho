@@ -277,6 +277,7 @@ static uint8_t *mt_ufs_bounce(uint32_t nblocks) {
 
 static uint32_t g_last_ocs;
 static uint32_t g_last_is;
+static uint32_t g_last_dbr;     /* UTRLDBR at the last failed transfer */
 static uint32_t g_last_rsp;
 static uint32_t g_last_hcs;
 static uint32_t g_last_diag;    /* hiber-exit rc (low byte) | active lanes << 8 */
@@ -435,6 +436,7 @@ static void ufs_mtk_host_reset(void) {
 
 uint32_t mt_ufs_last_ocs(void) { return g_last_ocs; }
 uint32_t mt_ufs_last_is(void) { return g_last_is; }
+uint32_t mt_ufs_last_dbr(void) { return g_last_dbr; }
 uint32_t mt_ufs_last_rsp(void) { return g_last_rsp; }
 uint32_t mt_ufs_last_hcs(void) { return g_last_hcs; }
 uint32_t mt_ufs_last_diag(void) { return g_last_diag; }
@@ -1153,6 +1155,39 @@ status_t mt_ufs_init(void) {
     return g_init_stage ? ERR_IO : NO_ERROR;
 }
 
+/* Rebuild the controller after a failed transfer. A timeout leaves UTRLDBR set
+ * and the request list running, so every later command fails the same way;
+ * here the lists are halted, HCE is cycled (which resets the doorbells and the
+ * UTRL), LINKSTARTUP runs again and our descriptors are reprogrammed. */
+int mt_ufs_recover(void) {
+    g_init_stage = 0;
+    uwreg(REG_IS, 0xffffffffu);
+    (void)ufs_stop_lists(0);
+
+    if (ufs_hba_enable() != 0) {
+        g_init_stage = 1;
+        return -1;
+    }
+    g_link_rc = ufs_link_startup();
+    g_link_hcs = ureg(REG_HCS);
+    if (g_link_rc != 0) {
+        g_init_stage = 2;
+        return -2;
+    }
+    (void)ureg(REG_UECPA);
+
+    if (ufs_setup_lists() != 0) {
+        g_init_stage = 3;
+        return -3;
+    }
+    g_peer_after_link = ufs_peer_probe(NULL, NULL);
+    if (g_peer_after_link != 7u) {
+        g_init_stage = 2;
+        return -4;
+    }
+    return 0;
+}
+
 /* Build and issue one READ(10). data_len must be a multiple of 4. */
 static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
                            void *buf, size_t data_len) {
@@ -1231,8 +1266,14 @@ static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
         if (is) {
             uwreg(REG_IS, is);
             g_last_is = is;
-            if (is & UIC_ERROR_MASK)
+            if (is & UIC_ERROR_MASK) {
+                /* A UIC error aborts the transfer with the doorbell still set;
+                 * stop the list so the next command is not queued behind it. */
+                g_last_dbr = ureg(REG_UTRLDBR);
+                uwreg(REG_IS, 0xffffffffu);
+                (void)ufs_stop_lists(0);
                 return ERR_IO;
+            }
             if (is & IS_UTP_TRANSFER_REQ_COMPL) {
                 done = 1;
                 break;
@@ -1241,8 +1282,15 @@ static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
         ufs_udelay(10);
     }
     if (!done) {
-        dprintf(CRITICAL, "ufs: read timeout (IS=0x%08x DBR=0x%08x)\n",
-                ureg(REG_IS), ureg(REG_UTRLDBR));
+        g_last_dbr = ureg(REG_UTRLDBR);
+        g_last_hcs = ureg(REG_HCS);
+        dprintf(CRITICAL, "ufs: read timeout (IS=0x%08x DBR=0x%08x HCS=0x%08x)\n",
+                ureg(REG_IS), g_last_dbr, g_last_hcs);
+        /* Retire the outstanding request: clear its status and halt the list so
+         * the next READ(10) is not queued behind a request that never finishes.
+         * mt_ufs_recover() rebuilds the controller from HCE afterwards. */
+        uwreg(REG_IS, 0xffffffffu);
+        (void)ufs_stop_lists(0);
         return ERR_TIMED_OUT;
     }
 
@@ -1605,11 +1653,20 @@ status_t mt_ufs_read(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf) {
     const uint32_t chunk_blocks = 32;
     uint8_t *p = (uint8_t *)buf;
     uint32_t remaining = nblocks;
+    int recovered = 0;
     while (remaining) {
         uint32_t n = remaining > chunk_blocks ? chunk_blocks : remaining;
         status_t err = ufs_read10(lun, lba, n, p, (size_t)n * 4096u);
-        if (err != NO_ERROR)
-            return err;
+        if (err != NO_ERROR) {
+            if (recovered)
+                return err;
+            /* One controller rebuild is cheap compared to losing the boot. */
+            recovered = 1;
+            kaiho_status(2, "L ufs: recover after read");
+            if (mt_ufs_recover() != 0)
+                return err;
+            continue;
+        }
         lba += n;
         p += (size_t)n * 4096u;
         remaining -= n;

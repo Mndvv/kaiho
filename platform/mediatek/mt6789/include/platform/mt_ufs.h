@@ -25,12 +25,17 @@ status_t mt_ufs_init(void);
  * buf must be physically contiguous (it is, being a kaiho static/heap buffer). */
 status_t mt_ufs_read(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf);
 
+/* Rebuild HCE/link/lists after a failed transfer (clears a stuck doorbell).
+ * Returns 0 on success, negative on the failing stage (see mt_ufs_init_stage). */
+int mt_ufs_recover(void);
+
 /* Read nbytes at a byte offset on a LUN, handling block alignment. */
 status_t mt_ufs_read_bytes(uint32_t lun, uint64_t byte_off, size_t nbytes, void *buf);
 
 /* Last error status for on-screen diagnostics. */
 uint32_t mt_ufs_last_ocs(void);
 uint32_t mt_ufs_last_is(void);
+uint32_t mt_ufs_last_dbr(void);
 uint32_t mt_ufs_last_rsp(void);
 
 /* Failing init step: 0 = ok, 1 = hba_enable, 2 = link_startup, 3 = make_op. */
