@@ -32,6 +32,9 @@ decoded link state; only an undocumented probe bit changed. The write is not a
 sufficient cause. No tested build has reached a UTP storage transfer or Linux
 handoff. The next investigation is to verify whether the pre-init `VS_LINK_UP`
 indication corresponds to an accessible device peer before HBA/reset changes.
+The next init-only candidate performs gated `DME_PEER_GET` reads before HBA
+reset and reports the pre-reset HCS/HCE state, per-attribute results, and
+values; it does not write peer attributes or proceed to UTP.
 
 ## Build
 

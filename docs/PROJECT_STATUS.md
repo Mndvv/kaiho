@@ -100,6 +100,30 @@ bytes). User report: `pre=s1 v0 f=0 rc=0`, `link=-2`, UIC phase 3 / `IS=4`,
 prior test. The status confirms that disabling the write did not help. This
 image stops before UTP or Linux handoff.
 
+## Next candidate (built, not yet tested)
+
+`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-init-only-test.bin` is an
+init-only diagnostic candidate (SHA-256
+`d3f783e17c52e5b8e82806b64f55a36a51f6a17d437a9510ff38a10aacf30e52`, 2,792,544
+bytes). It adds three `DME_PEER_GET` reads before any HBA or reset change,
+only when the inherited HCE and UIC command-ready bits are set. It captures
+pre-probe HCS/HCE/IS and reports the per-attribute UIC results and values.
+These are peer attribute reads, not PA writes; the existing cold-init path
+then continues unchanged and the test stops before UTP/Linux handoff.
+
+Expected diagnostic rows:
+
+```text
+L pre-peer h=<HCS>/<HCE> is=<IS> m=<mask>
+L pre-peer rc=<pwr>/<tx>/<rx>
+L peer val=<pwr>/<tx>/<rx>
+```
+
+In `m`, bit 2 means `PA_PWRMODE` read succeeded, bit 1 `PA_TXGEAR`, and bit 0
+`PA_RXGEAR`; `m=7` means all three peer reads completed successfully. If the
+readiness gate is false, the candidate reports `pre-peer skip` and continues
+without issuing the commands.
+
 ## Completed
 
 - [x] Added the MT6789 target, platform initialization, ARM64 support, timer,
