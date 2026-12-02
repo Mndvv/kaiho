@@ -73,11 +73,17 @@ Kaiho now has a separate `KAIHO_UFS_STOCK_PRELINK` path that reproduces the
 four unguarded operations in trace order, with the extra vendor writes
 controlled separately. The signed-WRAP init-only test ran these operations
 successfully but left the probe DOWN and `DME_LINKSTARTUP` failing. Thus this
-sequence alone is insufficient. The probe's transition is still localized to
-the interval ending at HBA enable, but the stock comparison means that
-checkpoint is not a root cause by itself; the exact helper behavior and the
-rest of stock LK's post-helper caller path need comparison before another
-functional change.
+sequence alone is insufficient. The stock helper uses the same legacy
+device-reset SMC as Kaiho, and its post-HBA direct PHY timing and default DME
+operations are now represented in the init-only path.
+
+The retained Ghidra trace shows one concrete extra write in Kaiho:
+`ufs_hce_enable_once()` sets bit 7 of UFSHCI+`0x140` (`XOUFS_CTRL`) before HCE.
+The stock LK image has no references to UFSHCI+`0x140`; its HCE/device-reset
+helper and post-HBA timing/DME sequence do not make this write. A focused
+init-only comparison is available with `KAIHO_UFS_MTK_XOUFS_CLK_CG=0`, leaving
+the rest of the last tested functional sequence unchanged. This is a
+testable difference, not a confirmed cause.
 
 ## Completed
 
@@ -99,9 +105,10 @@ functional change.
 
 ## TODO
 
-- [ ] Compare the exact stock-LK HCE/device-reset helper and all caller work
-  between that helper and `DME_LINKSTARTUP`; do not produce another reset,
-  clock, or rail guess without a concrete difference.
+- [ ] Test the stock-LK comparison build with
+  `KAIHO_UFS_MTK_XOUFS_CLK_CG=0`; report the before/after MTK probe and HCE
+  status. Do not change another reset, clock, rail, or DME operation in this
+  comparison.
 - [ ] Verify device-side peer DME reads after link startup.
 - [ ] Verify zero-data UTP command and `boot_a` reads; diagnose descriptor or
   transfer issues only after the peer is reachable.

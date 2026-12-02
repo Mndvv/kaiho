@@ -66,6 +66,8 @@ working Linux boot option yet. UFS experiments are controlled by the
 `KAIHO_UFS_*` variables in
 [`target/mt6789-rock_kaiho/rules.mk`](target/mt6789-rock_kaiho/rules.mk).
 Keep experimental reset and debug-probe settings explicit in test builds.
+`KAIHO_UFS_MTK_XOUFS_CLK_CG=0` skips Kaiho's extra UFSHCI+0x140 bit-7 write
+for the stock-LK comparison; the existing behavior remains the default.
 
 ## Project notes
 

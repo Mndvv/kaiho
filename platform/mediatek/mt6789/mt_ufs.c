@@ -529,9 +529,13 @@ status_t mt_ufs_probe(void) {
 }
 
 static int ufs_hce_enable_once(void) {
+#if KAIHO_UFS_MTK_XOUFS_CLK_CG
     kaiho_status(2, "L ufs: xoufs quirk");
     /* MTK: turn on CLK_CG early to bypass the abnormal ERR_CHK host hang. */
     uwreg(REG_UFS_XOUFS_CTRL, ureg(REG_UFS_XOUFS_CTRL) | 0x80);
+#else
+    kaiho_status(2, "L ufs: xoufs bit7=skip");
+#endif
 
     uwreg(REG_HCE, HCE_ENABLE);
     ufs_mdelay(1);

@@ -67,6 +67,10 @@ KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE ?= 1
 # Read MTK's selected link/HCE probe state without changing the link.
 KAIHO_UFS_MTK_DEBUG_PROBE ?= 0
 
+# Kaiho-only write of bit 7 in UFSHCI+0x140 before HCE enable. Stock LK has no
+# reference to this register; keep the existing behavior but allow comparison.
+KAIHO_UFS_MTK_XOUFS_CLK_CG ?= 1
+
 # Stop after cold init + peer-DME verification. This is the first-stage device
 # experiment: it exercises no UTP doorbell and never reaches Linux handoff.
 KAIHO_UFS_INIT_ONLY ?= 0
@@ -108,6 +112,7 @@ GLOBAL_DEFINES += \
 	KAIHO_UFS_HOST_RESET_ON_LINK_RETRY=$(KAIHO_UFS_HOST_RESET_ON_LINK_RETRY) \
 	KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE=$(KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE) \
 	KAIHO_UFS_MTK_DEBUG_PROBE=$(KAIHO_UFS_MTK_DEBUG_PROBE) \
+	KAIHO_UFS_MTK_XOUFS_CLK_CG=$(KAIHO_UFS_MTK_XOUFS_CLK_CG) \
 	KAIHO_UFS_INIT_ONLY=$(KAIHO_UFS_INIT_ONLY)
 MODULE_SRCS += \
 	$(LOCAL_DIR)/init.c
