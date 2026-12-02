@@ -3,7 +3,9 @@
  * Boot flow orchestration — T2.3b.
  *
  *   UFS LU2 -> boot_a/boot_b (Android boot image)   -> gzip Image -> decompress
+ *   UFS LU2 -> boot_a/boot_b ramdisk + vendor_boot ramdisk -> initramfs
  *   UFS LU2 -> vendor_boot_a/b (VNDRBOOT)           -> dt_table  -> raw FDT
+ *   /chosen patched with bootargs + linux,initrd-start/end
  *   hand off to Linux via ATF MTK_SIP_KERNEL_BOOT_AARCH64 (see mt_boot.c).
  *
  * The slot is read from the misc partition (Android BCB bootloader_control),
@@ -27,6 +29,8 @@
 #include <lk/err.h>
 #include <string.h>
 #include <stdio.h>
+#include <libfdt.h>
+#include <arch/ops.h>
 #include <platform/mt_typedefs.h>
 #include <platform/mt_ufs.h>
 #include <platform/mt_boot.h>
@@ -53,6 +57,14 @@
 #define MISC_OFF        0x00008000ULL
 #define BCB_CTRL_OFF    2048u
 #define BOOT_CTRL_MAGIC 0x42414342u   /* "BCAB" */
+
+/* Where the kernel reads its initramfs from. This is vendor_boot's
+ * ramdisk_addr in the stock image (0x66f00000 = 1.6 GiB), inside the first
+ * DRAM bank, so it is reachable through the same 1:1 kseg window as the
+ * kernel and the DTB. */
+#define RAMDISK_PA   0x66f00000ULL
+#define RAMDISK_MAX  0x04000000ULL   /* 64 MiB initrd ceiling */
+#define DTB_BUF_MAX  0x00040000      /* slack for the /chosen edits */
 
 /* Fallback slot when misc has no valid BCB: 0 = a, 1 = b. If the chosen slot
  * has no valid Android boot image, the other slot is tried, so a wrong guess
@@ -178,9 +190,43 @@ static const char *slot_hdr_state(status_t err, const uint8_t *h) {
     return s;
 }
 
+/* Append a length-capped command-line fragment, collapsing whitespace so a
+ * tab in the DTB's stock bootargs cannot glue two tokens together. */
+static size_t cmdline_append(char *dst, size_t cap, size_t used,
+                             const char *src, size_t src_max) {
+    if (!src || !src_max)
+        return used;
+    size_t n = 0;
+    while (n < src_max && src[n] && src[n] != '\n')
+        n++;
+    while (n && (src[n - 1] == ' ' || src[n - 1] == '\t'))
+        n--;
+    if (!n)
+        return used;
+    if (used && dst[used - 1] != ' ' && used + 1 < cap)
+        dst[used++] = ' ';
+    for (size_t i = 0; i < n && used + 1 < cap; i++)
+        dst[used++] = (src[i] == '\t' || src[i] == '\n') ? ' ' : src[i];
+    dst[used] = '\0';
+    return used;
+}
+
+/* Clean+invalidate a physical range: the kernel is entered with caches off and
+ * reads the initrd straight from DRAM. */
+static void flush_pa(uint64_t pa, size_t len) {
+    if (!len)
+        return;
+    uint64_t va = (pa | 0xffff000000000000ULL) & ~0x3fULL;
+    uint64_t end = ((pa + len + 0x3fULL) & ~0x3fULL) | 0xffff000000000000ULL;
+    arch_clean_invalidate_cache_range((addr_t)va, (size_t)(end - va));
+}
+
 status_t kaiho_boot_linux_from_storage(void) {
     static uint8_t hdr[4096] __attribute__((aligned(64)));
     static uint8_t hdr_alt[4096] __attribute__((aligned(64)));
+    static uint8_t vhdr[4096] __attribute__((aligned(64)));
+    bool have_vhdr;
+    size_t rd_len;
     status_t err;
 
     kaiho_status(1, "L boot: probing UFS...");
@@ -284,6 +330,8 @@ status_t kaiho_boot_linux_from_storage(void) {
 
     uint32_t hver = rd32(hdr + 40);
     uint32_t page = (hver >= 3) ? 4096 : rd32(hdr + 36);
+    if (!page)
+        page = 4096;
     uint32_t kernel_size = rd32(hdr + 8);
     uint32_t ramdisk_size = rd32(hdr + 12);
     if (hver < 3)
@@ -340,13 +388,55 @@ status_t kaiho_boot_linux_from_storage(void) {
             (unsigned long long)entry, (unsigned long long)text_offset);
     kaiho_status(8, "L entry ready");
 
+    /* ---- build the initramfs: boot.img ramdisk, then the vendor ramdisk ----
+     * Android's first-stage init lives in the boot.img ramdisk and the vendor
+     * ramdisk carries the device modules and init hooks. The kernel takes both
+     * as one initramfs, generic first so the vendor files layer on top. Stock
+     * LK does exactly this; without it the kernel reaches user space with an
+     * empty rootfs and panics before anything can be logged. */
+    have_vhdr = ufs_read_aligned(vboot_off, sizeof(vhdr), vhdr) == NO_ERROR &&
+                memcmp(vhdr, "VNDRBOOT", 8) == 0;
+    uint8_t *rd = (uint8_t *)pa_to_kva(RAMDISK_PA);
+    rd_len = 0;
+    if (ramdisk_size && ramdisk_size <= RAMDISK_MAX) {
+        uint64_t koff = page + ((kernel_size + (uint64_t)page - 1) &
+                                ~((uint64_t)page - 1));
+        kaiho_status(4, "L reading initrd...");
+        err = ufs_read_aligned(boot_off + koff, ramdisk_size, rd);
+        if (err != NO_ERROR) {
+            kaiho_status(4, "L initrd read failed");
+            return err;
+        }
+        rd_len = ramdisk_size;
+    }
+    if (have_vhdr) {
+        uint32_t vpage = rd32(vhdr + 12);
+        uint32_t vrsize = rd32(vhdr + 24);
+        size_t at = rd_len ? ((rd_len + 4095) & ~(size_t)4095) : 0;
+        if (!vpage)
+            vpage = 4096;
+        if (vrsize && vrsize <= RAMDISK_MAX && at + vrsize <= RAMDISK_MAX) {
+            err = ufs_read_aligned(vboot_off + vpage, vrsize, rd + at);
+            if (err == NO_ERROR)
+                rd_len = at + vrsize;
+            else
+                dprintf(CRITICAL, "boot: vendor ramdisk read -> %d\n", (int)err);
+        }
+    }
+    dprintf(CRITICAL, "boot: initrd %zu bytes at 0x%llx\n", rd_len,
+            (unsigned long long)RAMDISK_PA);
+    if (rd_len) {
+        snprintf(line, sizeof(line), "L initrd %uM ok", (unsigned)(rd_len >> 20));
+        kaiho_status(4, line);
+    } else {
+        kaiho_status(4, "L initrd none");
+    }
+
     /* ---- read the DTB from vendor_boot_a ---- */
     uint8_t *ddst = (uint8_t *)pa_to_kva(DTB_PA);
     size_t dtb_copied = 0;
     {
-        static uint8_t vhdr[4096] __attribute__((aligned(64)));
-        err = ufs_read_aligned(vboot_off, sizeof(vhdr), vhdr);
-        if (err == NO_ERROR && memcmp(vhdr, "VNDRBOOT", 8) == 0) {
+        if (have_vhdr) {
             uint32_t vpage = rd32(vhdr + 12);
             uint32_t vrsize = rd32(vhdr + 24);
             uint32_t dtb_size = rd32(vhdr + 2100);
@@ -388,8 +478,56 @@ status_t kaiho_boot_linux_from_storage(void) {
         kaiho_status(9, "L no DTB found");
         return ERR_NOT_FOUND;
     }
+    /* ---- patch /chosen: kernel cmdline + initrd handoff ----
+     * The kernel learns the initramfs only from these properties, and
+     * first-stage init needs the slot suffix to pick system/vendor. The stock
+     * DTB's bootargs are the LK defaults; the boot.img and vendor_boot
+     * cmdlines are appended so their parameters win. */
+    {
+        char args[1024];
+        char suffix[80];
+        size_t used = 0;
+        args[0] = '\0';
+        int rc = fdt_open_into(ddst, ddst, DTB_BUF_MAX);
+        if (rc != 0) {
+            kaiho_status(6, "L dtb: no room");
+        } else {
+            int choff = fdt_path_offset(ddst, "/chosen");
+            if (choff < 0)
+                choff = fdt_add_subnode(ddst, 0, "chosen");
+            int blen = 0;
+            const char *dtb_args = (choff >= 0) ?
+                fdt_getprop(ddst, choff, "bootargs", &blen) : NULL;
+            used = cmdline_append(args, sizeof(args), used, dtb_args,
+                                  (dtb_args && blen > 0) ? (size_t)blen : 0);
+            used = cmdline_append(args, sizeof(args), used,
+                                  (const char *)(hdr + (hver >= 3 ? 44 : 64)),
+                                  hver >= 3 ? 1536 : 512);
+            if (have_vhdr)
+                used = cmdline_append(args, sizeof(args), used,
+                                      (const char *)(vhdr + 28), 2048);
+            snprintf(suffix, sizeof(suffix),
+                     "androidboot.slot_suffix=_%c androidboot.force_normal_boot=1",
+                     chosen ? 'b' : 'a');
+            used = cmdline_append(args, sizeof(args), used, suffix, sizeof(suffix));
+            rc = (choff >= 0) ? fdt_setprop_string(ddst, choff, "bootargs", args)
+                              : -1;
+            if (rc == 0 && rd_len) {
+                rc = fdt_setprop_u64(ddst, choff, "linux,initrd-start", RAMDISK_PA);
+                if (rc == 0)
+                    rc = fdt_setprop_u64(ddst, choff, "linux,initrd-end",
+                                         RAMDISK_PA + rd_len);
+            }
+            if (rc == 0)
+                fdt_pack(ddst);
+            dprintf(CRITICAL, "boot: fdt fixup rc=%d args='%s'\n", rc, args);
+            kaiho_status(6, rc == 0 ? "L dtb args ok" : "L dtb args FAIL");
+        }
+    }
     kaiho_status(9, "L DTB ready -> booting");
 
     /* ---- hand off to Linux via ATF ---- */
+    flush_pa(RAMDISK_PA, rd_len);
+    __asm__ volatile("dsb sy" ::: "memory");
     return kaiho_boot_linux(entry, DTB_PA);
 }

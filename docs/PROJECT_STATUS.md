@@ -10,13 +10,66 @@
 | --- | --- |
 | Signed WRAP loads Kaiho as BL33 | Working |
 | LK early initialization and on-screen diagnostics | Working; tested without panic or boot loop |
-| UFS link startup | **Failing** at `DME_LINKSTARTUP` |
-| UFS peer access / UTP storage reads | Not reached by the current init-only tests |
-| Linux kernel handoff | Implemented, but not reached or validated |
+| UFS link startup | Working (`DME_LINKSTARTUP` completes after `UIC_ERROR`) |
+| UFS peer access / UTP storage reads | Working; boot/kernel/DTB reads succeed |
+| Linux kernel handoff | Reached; kernel is entered and resets before userspace |
 | Linux userspace / root filesystem | Not reached |
 
 Do not describe the device as booting Linux. The verified result is Kaiho
-running through early LK initialization; storage and OS boot remain blocked.
+running through early LK initialization and handing the kernel an image it
+still fails to run to userspace.
+
+## Initramfs handoff (2026-12-03)
+
+Device evidence from `rock-kaiho-ufs-gpt-slot-test.bin`
+(SHA-256
+`34df464563b5558da118b398925aedb5c12ed9e2c43202a1e73622e6295361d1`):
+`L slot: misc=b boot=b`, `L hdr a=ok b=ok`, `L boot_b parsed`,
+`L kernel read ok`, `L inflating Image.gz`, `L inflated ok`, `L entry ready`,
+`L DTB ready -> booting`, then a blank screen and a boot loop with an empty
+`expdb`.
+
+That image handed the kernel a kernel image, an FDT and nothing else. Two
+things it never provided, both of which stock LK writes at handoff:
+
+- **The initramfs.** Android's first-stage `init` lives in the `boot.img`
+  ramdisk; the `vendor_boot` ramdisk carries the device modules and init
+  hooks. The kernel only learns about them from `/chosen`. With no initrd it
+  panics with "No working init found" long before any log is persisted, which
+  matches the blank screen and the empty `expdb` (the shipped FDT also has no
+  `ramoops` node, so `expdb` could not hold the log anyway).
+- **The kernel command line.** The FDT in `vendor_boot` carries stock LK's
+  default `chosen/bootargs` (`console=tty0 root=/dev/ram ... androidboot.hardware=mt6789`),
+  with no `androidboot.slot_suffix`, so first-stage init would mount the wrong
+  slot even with a ramdisk.
+
+Measured from the device's own images (host-side): `boot.img` header v4,
+kernel 16,539,724 bytes, generic ramdisk 2,546,610 bytes, empty cmdline;
+`vendor_boot.img` header v4, vendor ramdisk 32,913,355 bytes at
+`ramdisk_addr 0x66f00000`, `dtb_addr 0x47c80000`, cmdline
+`bootopt=64S3,32N2,64N2`, and a `dt_table` with one 195,699-byte FDT that is
+byte-identical to `stock/lk_main_dtb.dtb`. The decompressed `Image` has
+`text_offset = 0` and `image_size = 0x24a0000`, so `entry` at
+`KERNEL_PA 0x40000000` is right.
+
+**Candidate:** `rock-kaiho-ufs-initramfs-slot-b-test.bin` (SHA-256
+`f41a5b1a9435b093796b31c3674e1401d7f4b7949188a052f84eee76b1411ee2`), built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1
+KAIHO_UFS_STOCK_INIT=1 KAIHO_UFS_STOCK_PRELINK=1
+KAIHO_UFS_VENDOR_PRELINK=0 KAIHO_UFS_RESET_DEVICE_ON_RETRY=1
+KAIHO_UFS_HOST_RESET_ON_LINK_RETRY=0 KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE=0
+KAIHO_UFS_MTK_DEBUG_PROBE=1 KAIHO_UFS_MTK_XOUFS_CLK_CG=0
+KAIHO_UFS_PRE_HBA_PEER_PROBE=0 KAIHO_UFS_INIT_ONLY=0 DEBUG=1`.
+`platform/mediatek/mt6789/mt_linux.c` now reads both ramdisks into
+`0x66f00000` (boot.img ramdisk first, vendor ramdisk appended page-aligned),
+patches `/chosen` with `bootargs`, `linux,initrd-start/end`, the slot suffix
+and `androidboot.force_normal_boot=1`, flushes the initrd, and reports
+`L initrd <n>M ok` and `L dtb args ok` on screen. Not yet tested on device.
+
+Still open even if the initrd is accepted: `/memory` in the shipped FDT
+declares only 1 GiB and stock LK rewrites it with the real DRAM banks and the
+secure-world reservations, and `atag,videolfb-*` still carries LK's garbage
+`fb_base`, so the kernel has no working framebuffer console.
 
 ## Latest device evidence
 
