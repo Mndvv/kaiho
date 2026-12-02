@@ -23,11 +23,13 @@ device's LK stage and eventually boot a headless Linux system from UFS.
 ## Current blocker
 
 UFS link startup fails during `DME_LINKSTARTUP`: the host reports UIC error
-without completion or `DEVICE_PRESENT`. The latest internal MTK probe reports
-link-UP before cold initialization and link-DOWN immediately after HBA enable.
-Stock LK also resets the HBA/device before its own link-startup sequence, so
-the current focus is comparing its post-HBA setup with Kaiho's. No tested build
-has reached a UTP storage transfer or Linux handoff.
+without completion or `DEVICE_PRESENT`. The latest init-only test successfully
+ran the stock-LK default DME setup (`pre=s1 v0 f=0 rc=0`) but did not recover
+the link: the MTK probe was UP before initialization, then DOWN both after HBA
+enable and after all LINKSTARTUP attempts. This confirms the default DME setup
+alone is insufficient; it does not prove the device peer was usable before
+HBA setup or isolate which HCE/reset step loses the link. No tested build has
+reached a UTP storage transfer or Linux handoff.
 
 ## Build
 

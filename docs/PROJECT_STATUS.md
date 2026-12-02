@@ -21,30 +21,25 @@ running through early LK initialization; storage and OS boot remain blocked.
 ## Latest device evidence
 
 The latest tested init-only WRAP was
-`rock-kaiho-ufs-stock-no-host-resets-link-probe-hba-snapshot-init-only-test.bin`
-(SHA-256 `45366a257018e6c2db4e239f37be1f58ab24b4e1d7f478a6739e367268f960e3`).
-It still failed at UIC command `0x16` (`DME_LINKSTARTUP`), with `HCS=0x8`,
-`IS=0x4`, no UIC completion, and no device-present indication. The link state
-probe showed:
+`rock-kaiho-ufs-stock-default-dme-sequence-init-only-test.bin` (SHA-256
+`e010e046327eec581e5c60bc01d793c17cf794a4e32ae643b4af97424ff9b4d6`). It
+still failed at UIC command `0x16` (`DME_LINKSTARTUP`), with `HCS=0x8`,
+`IS=0x4`, no UIC completion, and no device-present indication. The stock
+default DME setup completed without reported errors (`pre=s1 v0 f=0 rc=0`).
+The MTK probe showed:
 
 ```text
-before HBA enable:  0x21100001  -> VS_LINK_UP,  VS_HCE_BASE
-after HBA enable:   0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
-after LINKSTARTUP:  clipped at the right edge of the display
+before init:        0x21100001  -> VS_LINK_UP,   VS_HCE_BASE
+after HBA enable:  0x15500001  -> VS_LINK_DOWN, VS_HCE_BASE
+after LINKSTARTUP: 0x15500001  -> VS_LINK_DOWN, VS_HCE_BASE
 ```
 
-The status renderer shows at most 44 characters; the previous diagnostic row
-was one character too long. Its source format has since been shortened. The
-fully visible HBA checkpoint establishes that the probe reports the link
-DOWN before vendor pre-link or `DME_LINKSTARTUP`.
-
-The three Linux-derived host-reset domains were disabled for this test
-(`host=skip`), so they are not the cause. The HBA helper still stops HCE if it
-is active, pulses device RST_n, and re-enables HCE. However, the stock-LK
-reverse-engineering trace shows that stock LK also invokes its HCE/device-reset
-helper before its own initial link-startup sequence. Therefore the DOWN state
-after HBA enable is not by itself a root cause; compare the complete
-post-HBA setup before changing reset behavior.
+This confirms the link remains DOWN after LINKSTARTUP; it was already DOWN at
+the post-HBA checkpoint. The three Linux-derived host-reset domains were
+disabled (`host=skip`), while the device-reset SMC returned `0/0`. Stock LK
+also performs an HCE/device-reset helper before LINKSTARTUP, so this does not
+prove that Kaiho's reset is the cause or that the peer was usable before HBA
+setup.
 
 Other tested platform state is already good:
 
@@ -76,14 +71,13 @@ stock-default sequence.
 
 Kaiho now has a separate `KAIHO_UFS_STOCK_PRELINK` path that reproduces the
 four unguarded operations in trace order, with the extra vendor writes
-controlled separately. This is a source-backed next test, not a confirmed fix.
-Built the init-only signed-WRAP candidate
-`rock-kaiho-ufs-stock-default-dme-sequence-init-only-test.bin` (2,792,544
-bytes; SHA-256
-`e010e046327eec581e5c60bc01d793c17cf794a4e32ae643b4af97424ff9b4d6`).
-The WRAP package was reproduced byte-for-byte, stock hashes and patches
-verified, and the embedded LK payload checked against the build. It has not
-been flashed; its outcome remains unknown.
+controlled separately. The signed-WRAP init-only test ran these operations
+successfully but left the probe DOWN and `DME_LINKSTARTUP` failing. Thus this
+sequence alone is insufficient. The probe's transition is still localized to
+the interval ending at HBA enable, but the stock comparison means that
+checkpoint is not a root cause by itself; the exact helper behavior and the
+rest of stock LK's post-helper caller path need comparison before another
+functional change.
 
 ## Completed
 
@@ -105,10 +99,9 @@ been flashed; its outcome remains unknown.
 
 ## TODO
 
-- [ ] Device-test `rock-kaiho-ufs-stock-default-dme-sequence-init-only-test.bin`
-  and record the screen output/hash.
-- [ ] Identify and implement a source-backed UFS link-startup fix. Do not
-  produce another reset-order or clock/rail guess.
+- [ ] Compare the exact stock-LK HCE/device-reset helper and all caller work
+  between that helper and `DME_LINKSTARTUP`; do not produce another reset,
+  clock, or rail guess without a concrete difference.
 - [ ] Verify device-side peer DME reads after link startup.
 - [ ] Verify zero-data UTP command and `boot_a` reads; diagnose descriptor or
   transfer issues only after the peer is reachable.
