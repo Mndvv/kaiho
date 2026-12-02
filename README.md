@@ -22,20 +22,23 @@ device's LK stage and eventually boot a headless Linux system from UFS.
 
 ## Current blocker
 
-UFS link startup fails during `DME_LINKSTARTUP`: the host reports UIC error
-without completion or `DEVICE_PRESENT`. The latest init-only test successfully
-ran the stock-LK default DME setup (`pre=s1 v0 f=0 rc=0`) but did not recover
-the link: the MTK probe was UP before initialization, then DOWN both after HBA
-enable and after all LINKSTARTUP attempts. The follow-up candidate that skipped
-Kaiho's extra `XOUFS_CTRL` bit-7 write produced the same failure and the same
-decoded link state; only an undocumented probe bit changed. The write is not a
-sufficient cause. No tested build has reached a UTP storage transfer or Linux
-handoff. The next investigation is to verify whether the pre-init `VS_LINK_UP`
-indication corresponds to an accessible device peer before HBA/reset changes.
-The tested pre-HBA probe reported `HCS=0x10f`, `HCE=1`, `IS=0`, but `m=0` for
-all three peer reads. Its individual return-code/value rows were obscured by
-the framebuffer calibration colors. Calibration is now off by default; the
-code remains available with `KAIHO_FB_CALIB=1`.
+UFS link startup fails during `DME_LINKSTARTUP`: after HBA enable, the host
+reports UIC error without completion or `DEVICE_PRESENT`. The latest init-only
+test successfully ran the stock-LK default DME setup (`pre=s1 v0 f=0 rc=0`)
+but did not recover the link: the MTK probe was UP before initialization, then
+DOWN both after HBA enable and after all LINKSTARTUP attempts. The follow-up
+candidate that skipped Kaiho's extra `XOUFS_CTRL` bit-7 write produced the
+same failure and the same decoded link state; only an undocumented probe bit
+changed. The write is not a sufficient cause. No tested build has reached a
+UTP storage transfer or Linux handoff. The pre-HBA probe reported
+`HCS=0x10f`, `HCE=1`, `IS=0`, but
+`m=0` for all three peer reads: the device-present status bit does not prove a
+peer responds to DME commands. Its individual return-code/value rows were
+obscured by framebuffer calibration colors. Calibration is now off by
+default; the code remains available with `KAIHO_FB_CALIB=1`. A rebuilt version
+of this init-only diagnostic with calibration hidden is available for a
+focused retest; see [project status](docs/PROJECT_STATUS.md). It is intended
+to expose the obscured return-code/value rows, not as a Linux-boot candidate.
 
 ## Build
 

@@ -21,12 +21,20 @@ running through early LK initialization; storage and OS boot remain blocked.
 ## Latest device evidence
 
 The latest tested init-only WRAP was
-`rock-kaiho-ufs-stock-no-xoufs-clk-cg-init-only-test.bin` (SHA-256
-`c96caaf338e822a38a95169cdc36c3e433c57eed907db3af6eb13aff3ad4a4e1`). It
-still failed at UIC command `0x16` (`DME_LINKSTARTUP`), with `HCS=0x8`,
-`IS=0x4`, no UIC completion, and no device-present indication. The stock
-default DME setup completed without reported errors (`pre=s1 v0 f=0 rc=0`).
-The MTK probe showed:
+`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-init-only-test.bin`
+(SHA-256
+`d3f783e17c52e5b8e82806b64f55a36a51f6a17d437a9510ff38a10aacf30e52`). Its
+pre-HBA snapshot reported `HCS=0x10f`, `HCE=1`, `IS=0`, and peer-read mask
+`m=0`: none of the three guarded `DME_PEER_GET` reads succeeded. HCS bit 0
+reports device-present and bit 3 reports UIC-command-ready, but those local
+status bits did not establish that peer DME attributes were accessible. The
+individual return-code/value rows were obscured by the framebuffer calibration
+colors, so the exact failure status remains unknown.
+
+The same test still failed at UIC command `0x16` (`DME_LINKSTARTUP`), without
+completion, with `HCS=0x8`, `IS=0x4`, and `UECPA=0x80000010`. The stock-default
+DME setup completed without reported errors (`pre=s1 v0 f=0 rc=0`). The MTK
+probe showed:
 
 ```text
 before init:        0x21100001  -> VS_LINK_UP,   VS_HCE_BASE
@@ -34,17 +42,11 @@ after HBA enable:  0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
 after LINKSTARTUP: 0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
 ```
 
-This confirms the link remains DOWN after LINKSTARTUP; it was already DOWN at
-the post-HBA checkpoint. Relative to the prior candidate with the XOUFS bit-7
-write enabled, only probe bit 7 changed (`0x15500001` to `0x15500081`); its
-meaning is not decoded by the available source, while the link-state and HCE
-fields are unchanged. The three Linux-derived host-reset domains were disabled
-(`host=skip`), while the device-reset SMC returned `0/0`.
-
-The candidate was compiled with the XOUFS write disabled. Its short
-`xoufs bit7=skip` status uses the same transient framebuffer row later reused
-by `link_startup cmd`, so it is absent from the user's final captured rows.
-That omission does not change the tested build configuration.
+The link was already DOWN at the post-HBA checkpoint. Relative to the prior
+candidate with the XOUFS bit-7 write enabled, only probe bit 7 changed
+(`0x15500001` to `0x15500081`); its meaning remains undecoded. Calibration and
+orientation color diagnostics are now disabled by default through
+`KAIHO_FB_CALIB=0`; the code is retained and can be enabled explicitly.
 
 Other tested platform state is already good:
 
@@ -100,16 +102,27 @@ bytes). User report: `pre=s1 v0 f=0 rc=0`, `link=-2`, UIC phase 3 / `IS=4`,
 prior test. The status confirms that disabling the write did not help. This
 image stops before UTP or Linux handoff.
 
-## Next candidate (built, not yet tested)
+## Pre-HBA peer probe result (tested)
 
 `rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-init-only-test.bin` is an
 init-only diagnostic candidate (SHA-256
 `d3f783e17c52e5b8e82806b64f55a36a51f6a17d437a9510ff38a10aacf30e52`, 2,792,544
-bytes). It adds three `DME_PEER_GET` reads before any HBA or reset change,
-only when the inherited HCE and UIC command-ready bits are set. It captures
-pre-probe HCS/HCE/IS and reports the per-attribute UIC results and values.
-These are peer attribute reads, not PA writes; the existing cold-init path
-then continues unchanged and the test stops before UTP/Linux handoff.
+bytes). User-tested result: `HCS=0x10f`, `HCE=1`, `IS=0`, `m=0`, followed by
+the unchanged LINKSTARTUP failure. Thus all three peer reads failed, but the
+individual return codes and values were hidden by the framebuffer color
+overlay. This is a useful split: the HCS device-present indication is not
+proof that the peer responds to DME commands.
+
+## Next candidate (built, not yet tested)
+
+`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-no-calib-init-only-test.bin`
+is the same init-only diagnostic with `KAIHO_FB_CALIB=0` so the result rows
+remain visible. Signed WRAP SHA-256:
+`0c4f21cdcda44b5ac865a75b011f09b91d3b2717f6247066fc46bb7fedcf0cdd`.
+The 123,864-byte LK payload SHA-256 is
+`8fa773d4dd2c624c470b406b06af30c6345e07c37e0ac0b2701ade45a99feb2c`.
+This is diagnostic only; it is not expected to boot Linux and stops before
+UTP or OS handoff.
 
 Expected diagnostic rows:
 
@@ -144,15 +157,36 @@ without issuing the commands.
 
 ## TODO
 
-- [ ] Determine whether the initial MTK `VS_LINK_UP` probe corresponds to a
-  reachable device peer by capturing HCS/HCE and performing guarded,
-  read-only `DME_PEER_GET` probes before HBA/reset changes. Do not infer peer
-  reachability from the debug probe alone.
+- [x] Capture pre-HBA HCS/HCE and issue guarded, read-only peer DME reads. The
+  HCS device-present bit was set, but all three peer reads failed (`m=0`).
+- [ ] Read the peer probe's individual return codes and values using the
+  no-calibration init-only candidate, then decide whether the UIC result
+  identifies a specific next hardware/protocol hypothesis.
 - [ ] Verify device-side peer DME reads after link startup.
 - [ ] Verify zero-data UTP command and `boot_a` reads; diagnose descriptor or
   transfer issues only after the peer is reachable.
 - [ ] Validate the existing kernel/DTB staging and ATF handoff on-device.
 - [ ] Boot the intended Linux userspace and document recovery/rollback.
+
+## Current development environment
+
+The working copy is being used from WSL2/Linux at
+`/home/stark/rock-lk-oss/kaiho`; this is not a native Windows build. Run Git
+operations as Unix user `stark` for the configured GitHub authentication.
+Some generated build files are root-owned, so retain the current root build
+environment rather than changing Git's global safe-directory configuration.
+
+Existing tools are already installed and should be reused:
+
+- Ghidra 12.2: `/mnt/c/ghidra_12.2_PUBLIC`
+- Temurin JDK 25: `/home/stark/.local/share/rock-kaiho-re-tools/temurin-25`
+- Ghidra project: `/home/stark/kaiho-ufs-ghidra`
+- Persistent trace script:
+  `/home/stark/.local/share/rock-kaiho-re-tools/scripts/KaihoStockUfsTrace.java`
+- Arm GNU Toolchain 14.2:
+  `arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin`
+- WRAP packaging inputs/script: root `lk.img` and
+  `/home/stark/rock-lk-oss/scripts/build-kaiho-fenrir.py`
 
 ## Build and test constraints
 
