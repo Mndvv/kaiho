@@ -26,12 +26,12 @@ UFS link startup fails during `DME_LINKSTARTUP`: the host reports UIC error
 without completion or `DEVICE_PRESENT`. The latest init-only test successfully
 ran the stock-LK default DME setup (`pre=s1 v0 f=0 rc=0`) but did not recover
 the link: the MTK probe was UP before initialization, then DOWN both after HBA
-enable and after all LINKSTARTUP attempts. This confirms the default DME setup
-alone is insufficient; it does not prove the device peer was usable before
-HBA setup or isolate which HCE/reset step loses the link. No tested build has
-reached a UTP storage transfer or Linux handoff. The next init-only signed-WRAP
-candidate skips only Kaiho's extra `XOUFS_CTRL` bit-7 write, which is absent
-from the analyzed stock LK image.
+enable and after all LINKSTARTUP attempts. The follow-up candidate that skipped
+Kaiho's extra `XOUFS_CTRL` bit-7 write produced the same failure and the same
+decoded link state; only an undocumented probe bit changed. The write is not a
+sufficient cause. No tested build has reached a UTP storage transfer or Linux
+handoff. The next investigation is to verify whether the pre-init `VS_LINK_UP`
+indication corresponds to an accessible device peer before HBA/reset changes.
 
 ## Build
 

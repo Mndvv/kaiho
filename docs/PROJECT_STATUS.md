@@ -21,8 +21,8 @@ running through early LK initialization; storage and OS boot remain blocked.
 ## Latest device evidence
 
 The latest tested init-only WRAP was
-`rock-kaiho-ufs-stock-default-dme-sequence-init-only-test.bin` (SHA-256
-`e010e046327eec581e5c60bc01d793c17cf794a4e32ae643b4af97424ff9b4d6`). It
+`rock-kaiho-ufs-stock-no-xoufs-clk-cg-init-only-test.bin` (SHA-256
+`c96caaf338e822a38a95169cdc36c3e433c57eed907db3af6eb13aff3ad4a4e1`). It
 still failed at UIC command `0x16` (`DME_LINKSTARTUP`), with `HCS=0x8`,
 `IS=0x4`, no UIC completion, and no device-present indication. The stock
 default DME setup completed without reported errors (`pre=s1 v0 f=0 rc=0`).
@@ -30,16 +30,21 @@ The MTK probe showed:
 
 ```text
 before init:        0x21100001  -> VS_LINK_UP,   VS_HCE_BASE
-after HBA enable:  0x15500001  -> VS_LINK_DOWN, VS_HCE_BASE
-after LINKSTARTUP: 0x15500001  -> VS_LINK_DOWN, VS_HCE_BASE
+after HBA enable:  0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
+after LINKSTARTUP: 0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
 ```
 
 This confirms the link remains DOWN after LINKSTARTUP; it was already DOWN at
-the post-HBA checkpoint. The three Linux-derived host-reset domains were
-disabled (`host=skip`), while the device-reset SMC returned `0/0`. Stock LK
-also performs an HCE/device-reset helper before LINKSTARTUP, so this does not
-prove that Kaiho's reset is the cause or that the peer was usable before HBA
-setup.
+the post-HBA checkpoint. Relative to the prior candidate with the XOUFS bit-7
+write enabled, only probe bit 7 changed (`0x15500001` to `0x15500081`); its
+meaning is not decoded by the available source, while the link-state and HCE
+fields are unchanged. The three Linux-derived host-reset domains were disabled
+(`host=skip`), while the device-reset SMC returned `0/0`.
+
+The candidate was compiled with the XOUFS write disabled. Its short
+`xoufs bit7=skip` status uses the same transient framebuffer row later reused
+by `link_startup cmd`, so it is absent from the user's final captured rows.
+That omission does not change the tested build configuration.
 
 Other tested platform state is already good:
 
@@ -81,20 +86,19 @@ The retained Ghidra trace shows one concrete extra write in Kaiho:
 `ufs_hce_enable_once()` sets bit 7 of UFSHCI+`0x140` (`XOUFS_CTRL`) before HCE.
 The stock LK image has no references to UFSHCI+`0x140`; its HCE/device-reset
 helper and post-HBA timing/DME sequence do not make this write. A focused
-init-only comparison is available with `KAIHO_UFS_MTK_XOUFS_CLK_CG=0`, leaving
-the rest of the last tested functional sequence unchanged. This is a
-testable difference, not a confirmed cause.
+init-only comparison disabled the write while leaving the rest of the
+functional sequence unchanged. It did not recover LINKSTARTUP. Do not repeat
+the XOUFS test; the write is not a sufficient explanation for the failure.
 
-## Next candidate (built, not yet tested)
+## XOUFS comparison result
 
 `rock-kaiho-ufs-stock-no-xoufs-clk-cg-init-only-test.bin` is the next
-worthwhile init-only test (SHA-256
+tested init-only comparison (SHA-256
 `c96caaf338e822a38a95169cdc36c3e433c57eed907db3af6eb13aff3ad4a4e1`, 2,792,544
-bytes). It differs from the last tested candidate only by
-`KAIHO_UFS_MTK_XOUFS_CLK_CG=0`; the stock-default timing/DME sequence, reset
-settings, probe snapshots, and init-only stop are otherwise unchanged. The
-screen should show `L ufs: xoufs bit7=skip`. It still stops before UTP or Linux
-handoff and is a diagnostic comparison, not a promised fix.
+bytes). User report: `pre=s1 v0 f=0 rc=0`, `link=-2`, UIC phase 3 / `IS=4`,
+`HCS=8`, `UECPA=0x80000010`, with the same zero remaining UEC fields as the
+prior test. The status confirms that disabling the write did not help. This
+image stops before UTP or Linux handoff.
 
 ## Completed
 
@@ -116,10 +120,10 @@ handoff and is a diagnostic comparison, not a promised fix.
 
 ## TODO
 
-- [ ] Test the stock-LK comparison build with
-  `KAIHO_UFS_MTK_XOUFS_CLK_CG=0`; report the before/after MTK probe and HCE
-  status. Do not change another reset, clock, rail, or DME operation in this
-  comparison.
+- [ ] Determine whether the initial MTK `VS_LINK_UP` probe corresponds to a
+  reachable device peer by capturing HCS/HCE and performing guarded,
+  read-only `DME_PEER_GET` probes before HBA/reset changes. Do not infer peer
+  reachability from the debug probe alone.
 - [ ] Verify device-side peer DME reads after link startup.
 - [ ] Verify zero-data UTP command and `boot_a` reads; diagnose descriptor or
   transfer issues only after the peer is reachable.
