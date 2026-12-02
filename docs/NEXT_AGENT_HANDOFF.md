@@ -11,8 +11,9 @@ important finding before doing expensive work.
 - This is WSL2/Linux, not native Windows.
 - Kaiho repository: /home/stark/rock-lk-oss/kaiho
 - Parent workspace (not a Git repository): /home/stark/rock-lk-oss
-- Latest pushed Kaiho commit at handoff: c3cd80b8 on branch `kaiho`, remote
-  https://github.com/Mndvv/kaiho
+- The latest device-status update is commit c3cd80b8; this prompt is added in
+  commit a0c4c78d. Start from current HEAD on branch `kaiho`, remote
+  https://github.com/Mndvv/kaiho.
 - Run Git operations as Unix user `stark` for configured GitHub auth. Build
   outputs may be root-owned; do not change global Git safe-directory settings.
 - First inspect Git status and preserve any uncommitted user changes.
