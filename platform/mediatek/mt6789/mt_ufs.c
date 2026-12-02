@@ -312,6 +312,15 @@ static uint32_t g_peer_before_clk;
 static uint32_t g_peer_after_clk;
 static uint32_t g_peer_after_vcc;
 static uint32_t g_peer_after_link;
+#if KAIHO_UFS_PRE_HBA_PEER_PROBE
+static uint32_t g_pre_hba_hcs;
+static uint32_t g_pre_hba_hce;
+static uint32_t g_pre_hba_is;
+static uint32_t g_pre_hba_peer_mask;
+static uint32_t g_pre_hba_peer_values[3];
+static int g_pre_hba_peer_rc[3];
+static int g_pre_hba_peer_attempted;
+#endif
 static uint32_t g_pwrap_init;
 static uint32_t g_vemc_con0_before;
 static uint32_t g_vemc_con0_after;
@@ -732,11 +741,20 @@ static int ufs_link_startup(void) {
 }
 
 /* Peer reachability probe: all three must return UIC result 0. */
-static uint32_t ufs_peer_probe(void) {
-    uint32_t v = 0, ok = 0;
-    if (dme_peer_get(PA_PWRMODE, 0, &v) == 0) ok |= 4u;
-    if (dme_peer_get(PA_TXGEAR, 0, &v) == 0)  ok |= 2u;
-    if (dme_peer_get(PA_RXGEAR, 0, &v) == 0)  ok |= 1u;
+static uint32_t ufs_peer_probe(uint32_t *values, int *results) {
+    static const uint32_t attrs[3] = {PA_PWRMODE, PA_TXGEAR, PA_RXGEAR};
+    uint32_t discard = 0, ok = 0;
+
+    for (unsigned int i = 0; i < 3; i++) {
+        uint32_t *value = values ? &values[i] : &discard;
+        if (values)
+            values[i] = 0xffffffffu;
+        int rc = dme_peer_get(attrs[i], 0, value);
+        if (results)
+            results[i] = rc;
+        if (rc == 0)
+            ok |= 1u << (2u - i);
+    }
     return ok;
 }
 
@@ -963,6 +981,19 @@ status_t mt_ufs_init(void) {
 #if KAIHO_UFS_MTK_DEBUG_PROBE
     g_mtk_probe_after_hba_valid = 0;
 #endif
+#if KAIHO_UFS_PRE_HBA_PEER_PROBE
+    g_pre_hba_hcs = 0;
+    g_pre_hba_hce = 0;
+    g_pre_hba_is = 0;
+    g_pre_hba_peer_attempted = 0;
+    g_pre_hba_peer_mask = 0xffffffffu;
+    g_pre_hba_peer_values[0] = 0xffffffffu;
+    g_pre_hba_peer_values[1] = 0xffffffffu;
+    g_pre_hba_peer_values[2] = 0xffffffffu;
+    g_pre_hba_peer_rc[0] = -127;
+    g_pre_hba_peer_rc[1] = -127;
+    g_pre_hba_peer_rc[2] = -127;
+#endif
     /* Verify platform resources before changing controller state. */
     kaiho_status(2, "L ufs: vcc probe");
     ufs_platform_probe();
@@ -973,6 +1004,17 @@ status_t mt_ufs_init(void) {
         dprintf(CRITICAL, "ufs: platform prerequisite failed: %d\n", prereq_rc);
         g_init_stage = 1;
         return ERR_NOT_READY;
+    }
+#endif
+
+#if KAIHO_UFS_PRE_HBA_PEER_PROBE
+    g_pre_hba_hcs = ureg(REG_HCS);
+    g_pre_hba_hce = ureg(REG_HCE);
+    g_pre_hba_is = ureg(REG_IS);
+    if ((g_pre_hba_hce & HCE_ENABLE) && (g_pre_hba_hcs & HCS_UCRDY)) {
+        g_pre_hba_peer_attempted = 1;
+        g_pre_hba_peer_mask =
+            ufs_peer_probe(g_pre_hba_peer_values, g_pre_hba_peer_rc);
     }
 #endif
 
@@ -1029,7 +1071,7 @@ status_t mt_ufs_init(void) {
 
 #if KAIHO_UFS_STOCK_INIT
     if (g_init_stage == 0) {
-        g_peer_after_link = ufs_peer_probe();
+        g_peer_after_link = ufs_peer_probe(NULL, NULL);
         if (g_peer_after_link != 7u) {
             g_init_stage = 2;
             return ERR_NOT_READY;
@@ -1343,6 +1385,28 @@ void mt_ufs_init_dump(void) {
         kaiho_status(17, line);
     } else {
         kaiho_status(17, "L UFS probe unavailable");
+    }
+#endif
+#if KAIHO_UFS_PRE_HBA_PEER_PROBE
+    if (g_pre_hba_peer_attempted) {
+        snprintf(line, sizeof(line), "L pre-peer h=%x/%x is=%x m=%x",
+                 g_pre_hba_hcs, g_pre_hba_hce, g_pre_hba_is,
+                 g_pre_hba_peer_mask);
+        kaiho_status(18, line);
+        snprintf(line, sizeof(line), "L pre-peer rc=%d/%d/%d",
+                 g_pre_hba_peer_rc[0], g_pre_hba_peer_rc[1],
+                 g_pre_hba_peer_rc[2]);
+        kaiho_status(19, line);
+        snprintf(line, sizeof(line), "L peer val=%x/%x/%x",
+                 g_pre_hba_peer_values[0], g_pre_hba_peer_values[1],
+                 g_pre_hba_peer_values[2]);
+        kaiho_status(20, line);
+    } else {
+        snprintf(line, sizeof(line), "L pre-peer skip h=%x/%x is=%x",
+                 g_pre_hba_hcs, g_pre_hba_hce, g_pre_hba_is);
+        kaiho_status(18, line);
+        kaiho_status(19, "L pre-peer rc=skip");
+        kaiho_status(20, "L peer val=skip");
     }
 #endif
 }
