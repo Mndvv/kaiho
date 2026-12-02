@@ -109,6 +109,23 @@ LINKSTARTUP and record whether `IS.UIC_LINK_STARTUP` (`0x100`) or
 `UIC_LINK_STARTUP` separates "PA started and the device never answered" from
 "PA never started".
 
+## Boot slot selection (2026-12-03)
+
+The boot flow used fixed `boot_a`/`vendor_boot_a` offsets, so a device whose
+ROM lives in slot b would have booted slot a. `KAIHO_BOOT_SLOT` (`0` = a,
+`1` = b) now selects the slot, and if the preferred slot has no `ANDROID!`
+header the other slot is tried. Offsets from `MT6789_Android_scatter.xml`:
+`boot_a 0x2da00000`, `vendor_boot_a 0x31a00000`, `boot_b 0x54200000`,
+`vendor_boot_b 0x58200000`. The screen shows `L boot_a parsed`/`L boot_b
+parsed` and `L trying slot a|b` on fallback. Commit `8234eae8`.
+
+**Candidate:** `rock-kaiho-ufs-slot-b-linkstart-full-test.bin` (slot b, full
+init), LK payload 132,056 bytes (SHA-256
+`04ea6c1babce3e5fb4b2f0f0e3b2f3883ca72feab6b87884e117f2714d0eb9c2`), signed
+WRAP (SHA-256
+`244974149353fb8d47386ad4dd1d4edb65071ad1743ac2a2008fedfe7595148f`). No
+device result yet.
+
 ## Device result: LINKSTARTUP actually completes (2026-12-03)
 
 The user flashed `rock-kaiho-ufs-ls-handshake-trace-init-only-test.bin`
