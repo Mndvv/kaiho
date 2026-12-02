@@ -539,14 +539,16 @@ static int uic_send(uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a3) {
             return g_last_uic_rc ? (int)g_last_uic_rc : 0;
         }
         if (is & IS_UIC_ERROR) {
-            if (!trace_ls) {
+            if (cmd != UIC_CMD_DME_LINK_STARTUP) {
                 g_last_uic_phase = 3;
                 uic_capture_error(is);
                 uwreg(REG_IS, is);
                 return -2;
             }
-            /* Record the first PA error and keep waiting: the controller can
-             * raise UIC_ERROR while the command still completes later. */
+            /* Device evidence (C7C0DBAA candidate): LINKSTARTUP raises
+             * UIC_ERROR ~1 ms in and completes with result 0 at ~18 ms.
+             * Waiting through the error is what turns link=0; only the
+             * completion bit is authoritative here. */
             if (!err_is) {
                 err_is = is;
                 err_us = i * 100u;
