@@ -19,7 +19,38 @@ Do not describe the device as booting Linux. The verified result is Kaiho
 running through early LK initialization and handing the kernel an image it
 still fails to run to userspace.
 
-## Initramfs handoff (2026-12-03)
+## ATF handoff checkpoint (2026-12-03, second candidate)
+
+Device evidence from `rock-kaiho-ufs-initramfs-slot-b-test.bin`: the flow now
+reports `L initrd 34M ok` and `L dtb arss ok` before `L DTB ready -> bootimg`
+(spelling as displayed; the source string is `L dtb args ok`), i.e. both
+ramdisks were read and `/chosen` was patched. The screen still blanked and the
+device boot-looped, so the failure now happens at or after the ATF SMC.
+
+What is still unknown: whether ATF took the kernel (SMC never returns; the
+kernel then resets us) or ATF refused the SIP and returned to LK. The image
+`rock-kaiho-ufs-atf-checkpoint-test.bin` (SHA-256
+`4cd46a22059fc49ab236a74fbc8172e8a054aab5a30511f8a302e87c841cb213`) answers
+that on screen with no UART: `mt_boot.c` writes an SRAM record
+(`bc_handoff_put`, magic `HAND` at `0x0011d840`) as `cp=6` before the SMC and
+`cp=7` with the SIP return code if the SMC comes back, and the next LK boot
+shows it as `L prv cp=<n> arg=<hex>` (row 10).
+
+- `L prv cp=6` -> ATF accepted; the kernel runs and resets before its console
+  exists. Remaining suspects are then kernel-side, starting with the FDT.
+- `L prv cp=7 arg=...` -> ATF refused the boot SMC; the fault is ours.
+
+The same image fills the `atag,videolfb-*` template the shipped FDT carries
+(garbage `fb_base`, `islcm_inited = 0`) with LK's scanout buffer
+(`fb_base = 0xfe06c000`, `islcmfound = 1`, `islcm_inited = 1`), so if the
+kernel does start, `console=tty0` can draw its log onto the panel.
+
+Host check for that fixup: the exact `fdt_open_into` -> `bootargs` ->
+`linux,initrd-start/end` -> `videolfb-*` -> `fdt_pack` sequence applied to the
+device's own DTB returns 0 and `dtc` parses the result with the expected
+values. Not yet tested on device.
+
+## Earlier candidate (superseded by the run above)
 
 Device evidence from `rock-kaiho-ufs-gpt-slot-test.bin`
 (SHA-256

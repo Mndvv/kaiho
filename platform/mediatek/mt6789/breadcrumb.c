@@ -62,3 +62,19 @@ void bc_printf(const char *fmt, ...) {
     va_end(ap);
     if (n > 0) { if (n > (int)sizeof(tmp)) n = (int)sizeof(tmp); tmp[sizeof(tmp)-1] = 0; bc_puts(tmp); }
 }
+
+void bc_handoff_put(uint32_t cp, uint32_t arg) {
+    volatile uint32_t *base = (volatile uint32_t *)BC_KVA(BC_HANDOFF_ADDR);
+    base[1] = arg;                       /* payload first, magic last */
+    base[0] = cp;
+    base[2] = BC_HANDOFF_MAGIC;
+}
+
+bool bc_handoff_get(uint32_t *cp, uint32_t *arg) {
+    volatile uint32_t *base = (volatile uint32_t *)BC_KVA(BC_HANDOFF_ADDR);
+    if (base[2] != BC_HANDOFF_MAGIC)
+        return false;
+    if (cp) *cp = base[0];
+    if (arg) *arg = base[1];
+    return true;
+}

@@ -32,6 +32,7 @@
 #include <libfdt.h>
 #include <arch/ops.h>
 #include <platform/mt_typedefs.h>
+#include "breadcrumb.h"
 #include <platform/mt_ufs.h>
 #include <platform/mt_boot.h>
 #include <platform/mt_bootimg.h>
@@ -65,6 +66,11 @@
 #define RAMDISK_PA   0x66f00000ULL
 #define RAMDISK_MAX  0x04000000ULL   /* 64 MiB initrd ceiling */
 #define DTB_BUF_MAX  0x00040000      /* slack for the /chosen edits */
+
+/* LK's live scanout buffer (kaiho_text.c FB_VA_BASE/FB_PA_OFF). Stock LK
+ * passes its framebuffer to the kernel the same way, which is what lets the
+ * kernel's console (console=tty0) draw on the panel. */
+#define FB_BASE_PA   0xfe06c000u
 
 /* Fallback slot when misc has no valid BCB: 0 = a, 1 = b. If the chosen slot
  * has no valid Android boot image, the other slot is tried, so a wrong guess
@@ -230,6 +236,19 @@ status_t kaiho_boot_linux_from_storage(void) {
     status_t err;
 
     kaiho_status(1, "L boot: probing UFS...");
+    /* What the previous boot did on its way into ATF: cp=6 means the SMC was
+     * issued and never returned (ATF took the kernel, which reset us); cp=7
+     * means ATF refused and arg carries the SIP return code. */
+    {
+        uint32_t pcp = 0, parg = 0;
+        char pl[48];
+        if (bc_handoff_get(&pcp, &parg))
+            snprintf(pl, sizeof(pl), "L prv cp=%u arg=%x",
+                     (unsigned)pcp, (unsigned)parg);
+        else
+            snprintf(pl, sizeof(pl), "L prv none");
+        kaiho_status(10, pl);
+    }
     err = mt_ufs_probe();
     if (err != NO_ERROR) {
         kaiho_status(2, "L UFS probe failed");
@@ -517,6 +536,17 @@ status_t kaiho_boot_linux_from_storage(void) {
                 if (rc == 0)
                     rc = fdt_setprop_u64(ddst, choff, "linux,initrd-end",
                                          RAMDISK_PA + rd_len);
+            }
+            /* The shipped videolfb props are an unfilled template (fb_base is
+             * garbage ASCII, islcm_inited is 0). Hand the kernel the buffer LK
+             * is already scanning out so console=tty0 can draw. */
+            if (rc == 0) {
+                if (fdt_setprop_u32(ddst, choff, "atag,videolfb-fb_base_l",
+                                    FB_BASE_PA) != 0 ||
+                    fdt_setprop_u32(ddst, choff, "atag,videolfb-fb_base_h", 0) != 0 ||
+                    fdt_setprop_u32(ddst, choff, "atag,videolfb-islcmfound", 1) != 0 ||
+                    fdt_setprop_u32(ddst, choff, "atag,videolfb-islcm_inited", 1) != 0)
+                    dprintf(CRITICAL, "boot: videolfb props not all present\n");
             }
             if (rc == 0)
                 fdt_pack(ddst);
