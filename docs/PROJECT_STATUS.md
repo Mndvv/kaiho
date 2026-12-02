@@ -21,15 +21,16 @@ running through early LK initialization; storage and OS boot remain blocked.
 ## Latest device evidence
 
 The latest tested init-only WRAP was
-`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-init-only-test.bin`
+`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-no-calib-init-only-test.bin`
 (SHA-256
-`d3f783e17c52e5b8e82806b64f55a36a51f6a17d437a9510ff38a10aacf30e52`). Its
+`0c4f21cdcda44b5ac865a75b011f09b91d3b2717f6247066fc46bb7fedcf0cdd`). Its
 pre-HBA snapshot reported `HCS=0x10f`, `HCE=1`, `IS=0`, and peer-read mask
 `m=0`: none of the three guarded `DME_PEER_GET` reads succeeded. HCS bit 0
 reports device-present and bit 3 reports UIC-command-ready, but those local
 status bits did not establish that peer DME attributes were accessible. The
-individual return-code/value rows were obscured by the framebuffer calibration
-colors, so the exact failure status remains unknown.
+individual return-code/value rows were still obscured by colored stage bands.
+The image had `KAIHO_FB_CALIB=0`, so the bands came from the separate stage
+debug path, not the calibration overlay.
 
 The same test still failed at UIC command `0x16` (`DME_LINKSTARTUP`), without
 completion, with `HCS=0x8`, `IS=0x4`, and `UECPA=0x80000010`. The stock-default
@@ -45,8 +46,9 @@ after LINKSTARTUP: 0x15500081  -> VS_LINK_DOWN, VS_HCE_BASE
 The link was already DOWN at the post-HBA checkpoint. Relative to the prior
 candidate with the XOUFS bit-7 write enabled, only probe bit 7 changed
 (`0x15500001` to `0x15500081`); its meaning remains undecoded. Calibration and
-orientation color diagnostics are now disabled by default through
-`KAIHO_FB_CALIB=0`; the code is retained and can be enabled explicitly.
+orientation color diagnostics default off through `KAIHO_FB_CALIB=0`.
+`KAIHO_FB_STAGE_DEBUG=0` now independently disables colored stage bands while
+`KAIHO_FB_MARKER=1` retains the framebuffer mapping and text diagnostics.
 
 Other tested platform state is already good:
 
@@ -113,16 +115,27 @@ individual return codes and values were hidden by the framebuffer color
 overlay. This is a useful split: the HCS device-present indication is not
 proof that the peer responds to DME commands.
 
-## Next candidate (built, not yet tested)
+## No-calibration retest (tested)
 
 `rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-no-calib-init-only-test.bin`
-is the same init-only diagnostic with `KAIHO_FB_CALIB=0` so the result rows
-remain visible. Signed WRAP SHA-256:
-`0c4f21cdcda44b5ac865a75b011f09b91d3b2717f6247066fc46bb7fedcf0cdd`.
+was tested with `KAIHO_FB_CALIB=0` (signed WRAP SHA-256:
+`0c4f21cdcda44b5ac865a75b011f09b91d3b2717f6247066fc46bb7fedcf0cdd`). It
+still reported `m=0` and the same LINKSTARTUP failure, while stage-color
+bands obscured the per-attribute rows. This identified `KAIHO_FB_MARKER` as
+covering both framebuffer text support and stage diagnostics; simply
+disabling it would also remove the on-screen text.
+
+## Next candidate (built, not yet tested)
+
+`rock-kaiho-ufs-stock-no-xoufs-pre-hba-peer-probe-no-stage-debug-init-only-test.bin`
+keeps `KAIHO_FB_MARKER=1` for on-screen text, but sets the new
+`KAIHO_FB_STAGE_DEBUG=0` and `KAIHO_FB_CALIB=0`. Signed WRAP SHA-256:
+`8b763d5400049af493466a5dadba8d12b5d0a3ca29a7715b84b19fdacfed3b8b`.
 The 123,864-byte LK payload SHA-256 is
-`8fa773d4dd2c624c470b406b06af30c6345e07c37e0ac0b2701ade45a99feb2c`.
-This is diagnostic only; it is not expected to boot Linux and stops before
-UTP or OS handoff.
+`0422ad271421e5a9f5080d5953ba3a2fc339e0a43ab1b600430d25004a3273d8`.
+The stage bands and calibration colors are disabled, while status text,
+panic, and fault rendering remain enabled. This is still diagnostic only; it
+is not expected to boot Linux and stops before UTP or OS handoff.
 
 Expected diagnostic rows:
 
@@ -160,7 +173,7 @@ without issuing the commands.
 - [x] Capture pre-HBA HCS/HCE and issue guarded, read-only peer DME reads. The
   HCS device-present bit was set, but all three peer reads failed (`m=0`).
 - [ ] Read the peer probe's individual return codes and values using the
-  no-calibration init-only candidate, then decide whether the UIC result
+  no-stage-debug init-only candidate, then decide whether the UIC result
   identifies a specific next hardware/protocol hypothesis.
 - [ ] Verify device-side peer DME reads after link startup.
 - [ ] Verify zero-data UTP command and `boot_a` reads; diagnose descriptor or

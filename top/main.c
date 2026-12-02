@@ -26,8 +26,7 @@
 /* saved boot arguments from whoever loaded the system */
 ulong lk_boot_args[4];
 
-/* Stage colour painted into the framebuffer by platform code (no-op if the
- * KAIHO_FB_MARKER diagnostic is disabled). Final colour = last stage reached. */
+/* Stage color is painted only when KAIHO_FB_STAGE_DEBUG is enabled. */
 extern void kaiho_progress(int stage);
 
 extern void (*__ctor_list[])(void);

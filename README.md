@@ -34,11 +34,13 @@ UTP storage transfer or Linux handoff. The pre-HBA probe reported
 `HCS=0x10f`, `HCE=1`, `IS=0`, but
 `m=0` for all three peer reads: the device-present status bit does not prove a
 peer responds to DME commands. Its individual return-code/value rows were
-obscured by framebuffer calibration colors. Calibration is now off by
-default; the code remains available with `KAIHO_FB_CALIB=1`. A rebuilt version
-of this init-only diagnostic with calibration hidden is available for a
-focused retest; see [project status](docs/PROJECT_STATUS.md). It is intended
-to expose the obscured return-code/value rows, not as a Linux-boot candidate.
+still obscured by colored stage bands. The prior retest had calibration off,
+but stage bands use a separate switch. Both color diagnostics now default
+off; stage bands remain available with `KAIHO_FB_STAGE_DEBUG=1`, and
+calibration with `KAIHO_FB_CALIB=1`. A rebuilt init-only diagnostic with both
+disabled is available for a focused retest; see
+[project status](docs/PROJECT_STATUS.md). It is intended to expose the
+obscured return-code/value rows, not as a Linux-boot candidate.
 
 ## Build
 
@@ -78,7 +80,9 @@ Keep experimental reset and debug-probe settings explicit in test builds.
 `KAIHO_UFS_MTK_XOUFS_CLK_CG=0` skips Kaiho's extra UFSHCI+0x140 bit-7 write
 for the stock-LK comparison; the existing behavior remains the default.
 `KAIHO_FB_CALIB=1` enables the retained framebuffer calibration/orientation
-color tests; the default `0` keeps boot diagnostics unobstructed.
+color tests; `KAIHO_FB_STAGE_DEBUG=1` enables colored execution-stage bands.
+Both default to `0`. Keep `KAIHO_FB_MARKER=1` so framebuffer text, panic, and
+fault diagnostics remain mapped and visible.
 
 ## Project notes
 

@@ -169,6 +169,8 @@ FUNCTION(arm64_reset)
 #if KAIHO_FB_MARKER
     /* checkpoint 1: prove we reached the entry before MMU/cache. */
     bc_mark 1
+#endif
+#if KAIHO_FB_STAGE_DEBUG
     /* Band 1 (magenta): pre-MMU, pre-cache, proves entry executed.
      * Runs in both personas (chainload 0x40000000 and WRAP 0x50f00000). */
     fb_band1
@@ -187,7 +189,7 @@ FUNCTION(arm64_reset)
     // set up the cpu and drop out of EL2 if needed
     setup_cpu
 
-#if KAIHO_FB_MARKER
+#if KAIHO_FB_STAGE_DEBUG
     /* Band blue: survived EL drop + cache enable, before MMU. */
     fb_band_blue_pa
 #endif
@@ -421,7 +423,7 @@ FUNCTION(arm64_reset)
     bl      arm64_enable_mmu
 
     // Running in high kernel space virtual address from here on out
-#if KAIHO_FB_MARKER
+#if KAIHO_FB_STAGE_DEBUG
     /* Band yellow: MMU is on and we are executing at high VA. */
     fb_band_yellow_va
 #endif

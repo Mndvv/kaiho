@@ -194,6 +194,7 @@ static void fb_fill_one(uint64_t va, uint32_t argb) {
     volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)va;
     for (uint32_t i = 0; i < (0x200000u / 4u); i++) p[i] = argb;
 }
+#if KAIHO_FB_STAGE_DEBUG
 static void fb_fill(uint64_t byte_off, uint32_t argb) {
     /* Paint both candidate live surfaces so the band is visible regardless of
      * which buffer the display is scanning out. */
@@ -248,6 +249,9 @@ void kaiho_progress(int stage) {
         = 0xA5A50000u | (uint32_t)(stage & 0xff);
     __asm__ volatile("dsb sy" ::: "memory");
 }
+#else
+void kaiho_progress(int stage) { (void)stage; }
+#endif
 
 /* ------------------------------------------------------------------ *
  * Fault indicator: no console geometry is known and no UART is
@@ -487,7 +491,7 @@ void platform_init(void) {
     }
 #endif
 
-#if KAIHO_FB_MARKER
+#if KAIHO_FB_MARKER && KAIHO_FB_STAGE_DEBUG
     /* Band 3 (green): all of T2.3a ran. Painted in both personas. */
     fb_fill(FB_BAND3_OFF, 0xFF00FF00);
     bc_puts("KAIHO_FB: band3 green painted (T2.3a complete)");

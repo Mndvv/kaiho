@@ -15,12 +15,13 @@ SUB_PLATFORM := mt6789
 #    used by the advanced combo/WRAP path (fastboot flash lk, ~2.79M).
 KAIHO_BOOT_CHAINLOAD ?= 1
 
-# 3-band framebuffer marker (magenta pre-MMU, cyan post-MMU C entry, green at
-# end of platform_init) — visible proof of execution that survives the reboot,
-# unlike the SRAM/DRAM breadcrumbs which preloader re-inits on every boot.
-# Enabled for BOTH personas (WRAP runs kaiho as BL33 with the display already
-# scanning out from bl2_ext).
+# Framebuffer mappings and text diagnostics. Keep enabled so on-screen logs,
+# panic details, and fault reports remain available.
 KAIHO_FB_MARKER ?= 1
+
+# Colored framebuffer stage bands; these overlay the display and obscure logs.
+# Keep off for normal bring-up; set to 1 only when diagnosing execution stages.
+KAIHO_FB_STAGE_DEBUG ?= 0
 
 # One-shot framebuffer calibration/orientation color tests (see kaiho_text.c).
 # Keep off so diagnostic rows remain visible; set to 1 only when calibrating.
@@ -106,6 +107,7 @@ GLOBAL_DEFINES += \
 	KERNEL_BASE=$(KERNEL_BASE) \
 	MEMBASE_ARENA=$(MEMBASE_ARENA) \
 	KAIHO_FB_MARKER=$(KAIHO_FB_MARKER) \
+	KAIHO_FB_STAGE_DEBUG=$(KAIHO_FB_STAGE_DEBUG) \
 	KAIHO_FB_CALIB=$(KAIHO_FB_CALIB) \
 	KAIHO_FB_ORIENT=$(KAIHO_FB_ORIENT) \
 	KAIHO_BOOT_LINUX=$(KAIHO_BOOT_LINUX) \
