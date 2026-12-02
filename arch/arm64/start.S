@@ -45,9 +45,134 @@ boot_el                 .req x26
     msr     spsel, #1
 .endm
 
+/*
+ * ARM64 Linux Image header (64 bytes) for the chainload personality.
+ * Stock MT6789 LK decompresses the boot.img kernel payload and expects a
+ * standard Linux arm64 Image: a branch at offset 0, text_offset, image_size,
+ * flags=0 and the "ARM\x64" magic at 0x38. When linked for the WRAP/lk base
+ * (KAIHO_BOOT_CHAINLOAD=0) the raw LK entry (arm64_reset) is used instead.
+ */
+/*
+ * bc_mark: pre-MMU breadcrumb. Writes an 8-byte ASCII magic "KAIHOMRK" and a
+ * 4-byte checkpoint to three retained buffers using raw physical stores (MMU
+ * and caches are off at entry). Buffers per stock expdb.log:647-650:
+ *   0x0011D800  sram_plat_dbg_info (SRAM)
+ *   0x48081000  dram log
+ *   0x48090000  pstore console
+ * "strings" on expdb / mtkclient dumps will surface "KAIHOMRK".
+ */
+.macro bc_mark cp
+    movz    x9, #0x4B41, lsl #48    /* "KA" */
+    movk    x9, #0x4948, lsl #32    /* "IH" */
+    movk    x9, #0x4F4D, lsl #16    /* "OM" */
+    movk    x9, #0x524B             /* "RK" */
+    movz    x10, #\cp
+    /* DRAM first (always valid); then pstore; SRAM last (most likely to fault,
+     * so it must not prevent the earlier writes). */
+    movz    x11, #0x4808, lsl #16
+    movk    x11, #0x1000            /* 0x48081000 DRAM log */
+    str     x9, [x11]
+    str     w10, [x11, #8]
+    movz    x11, #0x4809, lsl #16   /* 0x48090000 pstore console */
+    str     x9, [x11]
+    str     w10, [x11, #8]
+    movz    x11, #0xD800
+    movk    x11, #0x0011, lsl #16   /* 0x0011D800 SRAM (NOT 0x11D80000) */
+    str     x9, [x11]
+    str     w10, [x11, #8]
+.endm
+
+#if KAIHO_BOOT_CHAINLOAD
+.section .text.boot
+.balign 8
+LOCAL_FUNCTION(image_header)
+    /* code0: branch forward over the 64-byte header, to arm64_reset below */
+    b       arm64_reset
+    /* code1 */
+    .long   0
+    /* text_offset: image loaded at link base, so offset 0 */
+    .quad   0
+    /* image_size: non-zero so any LK/ATF cache-flush of the image covers the
+     * whole kernel (_end - _start is 0x1f000; the packer also patches the real
+     * size here at offset 0x10). 2 MiB is a safe covering value. */
+    .quad   0x00200000
+    /* flags */
+    .quad   0
+    /* reserved[3] */
+    .quad   0
+    .quad   0
+    .quad   0
+    /* magic "ARM\x64" = 0x644d5241 little endian */
+    .long   0x644d5241
+END_FUNCTION(image_header)
+#endif
+
+/*
+ * fb_band1: pre-MMU/pre-cache magenta fill of the framebuffer.
+ * Must run BEFORE setup_cpu (which turns the D-cache on) so the stores go
+ * straight to DRAM for the live DISP_RDMA0 scanout. fb_pa = 0xfe06c000,
+ * fill 0x200000 bytes (2 MiB) with magenta 0xFFFF00FF_FFFF00FF.
+ * Clobbers x12-x15 only (x0-x3 boot args preserved).
+ */
+/* Fill 2 MiB at [x12] with the qword in x13 (x14 = counter). */
+.macro fb_fill2m
+    movz    x14, #0x0004, lsl #16       /* 0x40000 qwords = 2 MiB */
+.Lfbfl\@:
+    str     x13, [x12], #8
+    subs    x14, x14, #1
+    b.ne    .Lfbfl\@
+    dsb     sy
+.endm
+
+/* Paint magenta into the MAIN fb only (0xfe06c000). Earlier this also wrote the
+ * two dec-logo buffers from expdb (0x13e5e7000/0x13d7e8000), but those are
+ * bl2_ext's runtime allocations and may be invalid when kaiho runs — a fault in
+ * fill #2/#3 would still leave magenta on screen (fill #1 done), making the
+ * result indistinguishable from a setup_cpu crash. Isolate: main fb only. */
+.macro fb_band1
+    movz    x13, #0x00FF
+    movk    x13, #0xFFFF, lsl #16
+    movk    x13, #0x00FF, lsl #32
+    movk    x13, #0xFFFF, lsl #48       /* 0xFFFF00FF_FFFF00FF magenta */
+    movz    x12, #0xC000
+    movk    x12, #0xFE06, lsl #16       /* 0xfe06c000 main fb */
+    fb_fill2m
+.endm
+
+/* Stage markers so we can see how far kaiho gets. Each fills a 2 MiB band of
+ * the MAIN fb (0xfe06c000) at a distinct vertical offset. Band1=0x0 magenta
+ * (entry), 0x600000 blue (past EL drop + caches), 0x800000 yellow (MMU on),
+ * 0x200000 cyan (platform_early_init), 0x400000 green (platform_init end). */
+.macro fb_band_blue_pa
+    movz    x13, #0x00FF
+    movk    x13, #0xFF00, lsl #16
+    movk    x13, #0x00FF, lsl #32
+    movk    x13, #0xFF00, lsl #48       /* 0xFF0000FF_FF0000FF blue */
+    movz    x12, #0xC000
+    movk    x12, #0xFE66, lsl #16       /* 0xfe66c000 = fb+0x600000 */
+    fb_fill2m
+.endm
+.macro fb_band_yellow_va
+    movz    x13, #0xFF00
+    movk    x13, #0xFFFF, lsl #16
+    movk    x13, #0xFF00, lsl #32
+    movk    x13, #0xFFFF, lsl #48       /* 0xFFFFFF00_FFFFFF00 yellow */
+    movz    x12, #0xC000
+    movk    x12, #0xFE86, lsl #16
+    movk    x12, #0xFFFF, lsl #48       /* 0xffff0000fe86c000 = fb+0x800000 (VA) */
+    fb_fill2m
+.endm
+
 .section .text.boot
 // Entry point on the boot CPU
 FUNCTION(arm64_reset)
+#if KAIHO_FB_MARKER
+    /* checkpoint 1: prove we reached the entry before MMU/cache. */
+    bc_mark 1
+    /* Band 1 (magenta): pre-MMU, pre-cache, proves entry executed.
+     * Runs in both personas (chainload 0x40000000 and WRAP 0x50f00000). */
+    fb_band1
+#endif
 #if WITH_SMP
     b       .Larm_reset_primary
     // The second word of the binary is the entry point for secondary CPUs
@@ -61,6 +186,11 @@ FUNCTION(arm64_reset)
 
     // set up the cpu and drop out of EL2 if needed
     setup_cpu
+
+#if KAIHO_FB_MARKER
+    /* Band blue: survived EL drop + cache enable, before MMU. */
+    fb_band_blue_pa
+#endif
 
     /* save a copy of the boot args so x0-x3 are available for use */
     adr_global tmp, arm64_boot_args
@@ -291,6 +421,28 @@ FUNCTION(arm64_reset)
     bl      arm64_enable_mmu
 
     // Running in high kernel space virtual address from here on out
+#if KAIHO_FB_MARKER
+    /* Band yellow: MMU is on and we are executing at high VA. */
+    fb_band_yellow_va
+#endif
+#if KAIHO_BOOT_CHAINLOAD
+    /* checkpoint 2: MMU is now on. Use the kseg VA aliases (0xffff0000_4x...)
+     * because low physical addresses are no longer identity mapped. */
+    movz    x9, #0x4B41, lsl #48
+    movk    x9, #0x4948, lsl #32
+    movk    x9, #0x4F4D, lsl #16
+    movk    x9, #0x524B
+    movz    x10, #2
+    movz    x11, #0x4808, lsl #16
+    movk    x11, #0x1000
+    movk    x11, #0xffff, lsl #48     /* 0xffff000048081000 */
+    str     x9, [x11]
+    str     w10, [x11, #8]
+    movz    x11, #0x4809, lsl #16
+    movk    x11, #0xffff, lsl #48     /* 0xffff000048090000 */
+    str     x9, [x11]
+    str     w10, [x11, #8]
+#endif /* KAIHO_BOOT_CHAINLOAD */
 #endif /* WITH_KERNEL_VM */
 
     /* load the stack pointer */
@@ -484,7 +636,8 @@ END_FUNCTION(trampoline_vbar)
 
 .data
     .balign 8
-LOCAL_DATA(arm64_boot_args)
+/* exported: x0 (DTB phys ptr on Linux handoff), x1, x2, x3 from stock LK */
+DATA(arm64_boot_args)
     .skip (4 * 8)
 END_DATA(arm64_boot_args)
 DATA(arm64_boot_el)

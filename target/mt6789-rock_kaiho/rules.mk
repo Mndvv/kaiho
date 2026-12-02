@@ -1,0 +1,111 @@
+LOCAL_DIR := $(GET_LOCAL_DIR)
+
+MODULE := $(LOCAL_DIR)
+
+PLATFORM := mediatek
+SUB_PLATFORM := mt6789
+
+# Two link personalities:
+#  KAIHO_BOOT_CHAINLOAD=1 (default): pack as boot.img v4 kernel payload. stock
+#    MT6789 LK allocates the kernel window as mblock "mb_kernel" at
+#    0x40000000 size 0x7c80000 (see expdb: "mb_kernel start: 0x40000000"), and
+#    decompresses the gzip kernel there. So the load/entry base is 0x40000000
+#    with VA identity alias 0xffff000040000000.
+#  KAIHO_BOOT_CHAINLOAD=0: linked for the stock lk partition base 0x50f00000
+#    used by the advanced combo/WRAP path (fastboot flash lk, ~2.79M).
+KAIHO_BOOT_CHAINLOAD ?= 1
+
+# 3-band framebuffer marker (magenta pre-MMU, cyan post-MMU C entry, green at
+# end of platform_init) — visible proof of execution that survives the reboot,
+# unlike the SRAM/DRAM breadcrumbs which preloader re-inits on every boot.
+# Enabled for BOTH personas (WRAP runs kaiho as BL33 with the display already
+# scanning out from bl2_ext).
+KAIHO_FB_MARKER ?= 1
+
+# One-shot stride-calibration screen (see kaiho_text.c). Default on until the
+# true panel stride is confirmed from a photo; then set to 0.
+KAIHO_FB_CALIB ?= 1
+
+# Framebuffer orientation: bit0=mirror X, bit1=mirror Y (0 normal, 1 hmirror,
+# 2 vflip, 3=180). The panel scans the fb rotated vs native writes; set this to
+# the value whose "F" reads correctly in the self-test (see kaiho_fb_orient_selftest).
+KAIHO_FB_ORIENT ?= 0
+
+# T2.3b real boot flow: at the end of platform_init, read boot_a + vendor_boot_a
+# from UFS, inflate the GKI Image.gz, stage the FDT, and hand off to Linux via
+# the ATF MTK_SIP_KERNEL_BOOT_AARCH64 SMC. Off by default so a bad boot flow
+# never interferes with the bring-up console.
+KAIHO_BOOT_LINUX ?= 0
+
+# Evidence-gated UFS cold initialization. When enabled, mt_ufs verifies the
+# existing power/clocks, uses the stock LK legacy-SiP device reset once, then
+# applies the stock DT-mapped HCI/UniPro/crypto resets in Linux's order before
+# HCE. Before each LINKSTARTUP, it applies the stock LK direct-register timing
+# setup and optionally the vendor pre-link DME sequence, then programs the
+# request lists. It never uses BL2's direct PERICFG reset branch. Keep this off
+# unless explicitly building it.
+KAIHO_UFS_STOCK_INIT ?= 0
+
+# The recovered stock-LK default has its vendor pre-link sequence disabled
+# (the guarding flag is in zeroed BSS). Keep Kaiho's previous behavior by
+# default; set this to 0 to test the stock-LK default path.
+KAIHO_UFS_VENDOR_PRELINK ?= 1
+
+# Stock LK pulses device RST_n again from its HCE retry helper. Keep that
+# retry pulse opt-in so it can be tested independently from host resets.
+KAIHO_UFS_RESET_DEVICE_ON_RETRY ?= 0
+
+# Host-domain resets are not present in the stock LK retry helper.
+KAIHO_UFS_HOST_RESET_ON_LINK_RETRY ?= 1
+
+# Keep Linux DT host resets independently testable on initial HCE enable.
+KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE ?= 1
+
+# Read MTK's selected link/HCE probe state without changing the link.
+KAIHO_UFS_MTK_DEBUG_PROBE ?= 0
+
+# Stop after cold init + peer-DME verification. This is the first-stage device
+# experiment: it exercises no UTP doorbell and never reaches Linux handoff.
+KAIHO_UFS_INIT_ONLY ?= 0
+
+ifeq ($(KAIHO_BOOT_CHAINLOAD),1)
+MEMBASE := 0x40000000
+KERNEL_BASE := 0xffff000040000000
+# Diagnostic chainload build allocates no LK heap arena (see platform.c gate):
+# the kernel window is LK's mb_kernel and the DTB is at 0x47c80000 (mb_dtb).
+MEMBASE_ARENA := 0x47000000
+MEMSIZE := 0x00800000
+GLOBAL_DEFINES += KAIHO_BOOT_CHAINLOAD=1
+else
+MEMBASE := 0x50f00000
+KERNEL_BASE := 0xffff000050f00000
+# WRAP: linked at the stock lk base 0x50f00000, but the LK heap arena must NOT
+# overlap kaiho's own image/stack (_start 0x50f00000, __stack 0x50f1e000,
+# _end 0x50f20000). The old 0x50f00000/17MiB arena exposed the live code+stack
+# as free pages, so heap_init handed back running code -> panic -> platform_halt
+# (expdb14). Start the arena above the image instead: 0x52000000/16MiB ->
+# 0x52000000..0x53000000, inside the mapped 0x40000000..0x80000000 "ram" window.
+MEMBASE_ARENA := 0x52000000
+MEMSIZE := 0x01000000
+GLOBAL_DEFINES += KAIHO_BOOT_CHAINLOAD=0
+endif
+
+GLOBAL_DEFINES += \
+	MEMBASE=$(MEMBASE) \
+	KERNEL_BASE=$(KERNEL_BASE) \
+	MEMBASE_ARENA=$(MEMBASE_ARENA) \
+	KAIHO_FB_MARKER=$(KAIHO_FB_MARKER) \
+	KAIHO_FB_CALIB=$(KAIHO_FB_CALIB) \
+	KAIHO_FB_ORIENT=$(KAIHO_FB_ORIENT) \
+	KAIHO_BOOT_LINUX=$(KAIHO_BOOT_LINUX) \
+	KAIHO_UFS_STOCK_INIT=$(KAIHO_UFS_STOCK_INIT) \
+	KAIHO_UFS_VENDOR_PRELINK=$(KAIHO_UFS_VENDOR_PRELINK) \
+	KAIHO_UFS_RESET_DEVICE_ON_RETRY=$(KAIHO_UFS_RESET_DEVICE_ON_RETRY) \
+	KAIHO_UFS_HOST_RESET_ON_LINK_RETRY=$(KAIHO_UFS_HOST_RESET_ON_LINK_RETRY) \
+	KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE=$(KAIHO_UFS_HOST_RESET_ON_HBA_ENABLE) \
+	KAIHO_UFS_MTK_DEBUG_PROBE=$(KAIHO_UFS_MTK_DEBUG_PROBE) \
+	KAIHO_UFS_INIT_ONLY=$(KAIHO_UFS_INIT_ONLY)
+MODULE_SRCS += \
+	$(LOCAL_DIR)/init.c
+
+include make/module.mk

@@ -157,6 +157,13 @@ __WEAK void arm64_syscall(struct arm64_iframe_long *iframe, bool is_64bit) {
     panic("unhandled syscall vector\n");
 }
 
+/* Optional platform hook: called for every synchronous exception before any
+ * console output, so the platform can surface ESR/FAR/ELR through a channel
+ * that works when the console is not up yet (e.g. a framebuffer marker). */
+__WEAK void kaiho_fault_report(uint64_t esr, uint64_t far, uint64_t elr) {
+    (void)esr; (void)far; (void)elr;
+}
+
 void arm64_sync_exception(struct arm64_iframe_long *iframe);
 void arm64_sync_exception(struct arm64_iframe_long *iframe) {
     struct fault_handler_table_entry *fault_handler;
@@ -164,6 +171,8 @@ void arm64_sync_exception(struct arm64_iframe_long *iframe) {
     uint32_t ec = BITS_SHIFT(esr, 31, 26);
     uint32_t il = BIT(esr, 25);
     uint32_t iss = BITS(esr, 24, 0);
+
+    kaiho_fault_report(esr, ARM64_READ_SYSREG(far_el1), iframe->elr);
 
     switch (ec) {
         case 0b000111: /* floating point */

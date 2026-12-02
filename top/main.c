@@ -26,6 +26,10 @@
 /* saved boot arguments from whoever loaded the system */
 ulong lk_boot_args[4];
 
+/* Stage colour painted into the framebuffer by platform code (no-op if the
+ * KAIHO_FB_MARKER diagnostic is disabled). Final colour = last stage reached. */
+extern void kaiho_progress(int stage);
+
 extern void (*__ctor_list[])(void);
 extern void (*__ctor_end[])(void);
 
@@ -53,12 +57,21 @@ void lk_main(ulong arg0, ulong arg1, ulong arg2, ulong arg3) {
     lk_boot_args[2] = arg2;
     lk_boot_args[3] = arg3;
 
+    // stage marker: reached C entry (lk_main)
+    kaiho_progress(0);
+
     // get us into some sort of thread context
     kernel_init_early();
+
+    // stage marker: kernel_init_early returned
+    kaiho_progress(1);
 
     // early arch stuff
     lk_primary_cpu_init_level(LK_INIT_LEVEL_EARLIEST, LK_INIT_LEVEL_ARCH_EARLY - 1);
     arch_early_init();
+
+    // stage marker: arch_early_init returned (VBAR/percpu setup done)
+    kaiho_progress(2);
 
     // do any super early platform initialization
     lk_primary_cpu_init_level(LK_INIT_LEVEL_ARCH_EARLY, LK_INIT_LEVEL_PLATFORM_EARLY - 1);

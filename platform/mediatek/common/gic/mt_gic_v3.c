@@ -4,13 +4,20 @@
  * Use of this source code is governed by a MIT-style
  * license that can be found in the LICENSE file or at
  * https://opensource.org/licenses/MIT
+ *
+ * Ported to ARM64: MCR/MRC p15 -> MRS/MSR ICC_*_EL1 / MPIDR_EL1
  */
 #include <lk/reg.h>
 #include <platform/mt_typedefs.h>
 #include <platform/mt_reg_base.h>
 #include <platform/mt_irq.h>
 #include <mt_gic.h>
+#if ARCH_ARM64
+#include <arch/arm64.h>
+#include <sync_write64.h>
+#else
 #include <sync_write.h>
+#endif
 #include <lk/debug.h>
 
 #define GICD_CTLR_RWP       (1 << 31)
@@ -23,6 +30,53 @@
 extern uint32_t mt_interrupt_needed_for_secure(void);
 extern uint64_t mt_irq_get_affinity(void);
 
+#if ARCH_ARM64
+static void mt_gic_icc_primask_write(uint32_t reg) {
+    ARM64_WRITE_SYSREG(icc_pmr_el1, (uint64_t)reg);
+}
+
+static uint32_t mt_gic_icc_primask_read(void) {
+    return (uint32_t)ARM64_READ_SYSREG(icc_pmr_el1);
+}
+
+static void mt_gic_icc_igrpen1_write(uint32_t reg) {
+    ARM64_WRITE_SYSREG(icc_igrpen1_el1, (uint64_t)reg);
+}
+
+static uint32_t mt_gic_icc_igrpen1_read(void) {
+    return (uint32_t)ARM64_READ_SYSREG(icc_igrpen1_el1);
+}
+
+static uint32_t mt_gic_icc_iar1_read(void) {
+    return (uint32_t)ARM64_READ_SYSREG(icc_iar1_el1);
+}
+
+static void mt_gic_icc_msre_write(void) {
+    /* On ARM64 non-secure EL1 we cannot write ICC_SRE_EL3 / monitor mode.
+     * Original ARMv7 code switched to monitor mode to set ICC_MSRE.
+     * For mt6789 lk running at EL2/EL1 non-secure this is a no-op.
+     * Keep dsb for ordering; secure path is never taken (mt_interrupt_needed_for_secure==0).
+     */
+    dsb();
+}
+
+static void mt_gic_icc_sre_write(uint32_t reg) {
+    ARM64_WRITE_SYSREG(icc_sre_el1, (uint64_t)reg);
+    dsb();
+}
+
+static uint32_t mt_gic_icc_sre_read(void) {
+    return (uint32_t)ARM64_READ_SYSREG(icc_sre_el1);
+}
+
+static void mt_gic_icc_eoir1_write(uint32_t reg) {
+    ARM64_WRITE_SYSREG(icc_eoir1_el1, (uint64_t)reg);
+}
+
+uint32_t mt_mpidr_read(void) {
+    return (uint32_t)ARM64_READ_SYSREG(mpidr_el1);
+}
+#else
 static void mt_gic_icc_primask_write(uint32_t reg) {
     __asm__ volatile("MCR p15, 0, %0, c4, c6, 0" :: "r" (reg));
 }
@@ -97,6 +151,7 @@ uint32_t mt_mpidr_read(void) {
 
     return reg;
 }
+#endif
 
 static void mt_gic_cpu_init(void) {
     mt_gic_icc_sre_write(0x01);

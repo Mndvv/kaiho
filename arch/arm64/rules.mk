@@ -31,6 +31,7 @@ GLOBAL_DEFINES += \
     SMP_MAX_CPUS=1
 endif
 
+
 ARCH_OPTFLAGS := -O2
 
 # we have a mmu and want the vmm/pmm
@@ -85,6 +86,9 @@ KERNEL_BASE ?= $(MEMBASE)
 KERNEL_LOAD_OFFSET ?= 0
 
 endif
+
+# Fixed kernel base
+# KERNEL_BASE := $(MEMBASE)
 
 GLOBAL_DEFINES += \
     KERNEL_BASE=$(KERNEL_BASE) \

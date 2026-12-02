@@ -28,7 +28,7 @@
 /* bcm28xx has a weird custom interrupt controller for MP */
 extern void bcm28xx_send_ipi(uint irq, uint cpu_mask);
 #else
-#error need other implementation of interrupt controller that can ipi
+// #error need other implementation of interrupt controller that can ipi
 #endif
 
 #define LOCAL_TRACE 0

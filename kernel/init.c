@@ -26,7 +26,7 @@ void kernel_init(void) {
 
 #if WITH_SMP
     // initialize multiprocessor support
-    dprintf(SPEW, "initializing mp\n");
+    dprintf(SPEW, "initializing mp hehe\n");
     mp_init();
 #endif
 

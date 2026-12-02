@@ -18,6 +18,22 @@
 #include <platform/debug.h>
 #include <kernel/spinlock.h>
 
+/* Optional platform hook: render the panic/assert text on a channel that does
+ * not need a console (e.g. the framebuffer), so the failure reason survives a
+ * watchdog reboot. Weak by default (does nothing). */
+__WEAK void kaiho_panic_screen(const char *fmt, va_list ap) {
+    (void)fmt; (void)ap;
+}
+__WEAK void kaiho_panic_line(const char *s) {
+    (void)s;
+}
+/* Optional platform hook: surface the panic caller address on a channel that
+ * does not need a font (e.g. as solid colour blocks), so the faulting code can
+ * be identified from a photo. Weak by default. */
+__WEAK void kaiho_panic_addr(uintptr_t caller) {
+    (void)caller;
+}
+
 void panic(const char *fmt, ...) {
     printf("panic (caller %p): ", __GET_CALLER());
 
@@ -25,6 +41,11 @@ void panic(const char *fmt, ...) {
     va_start(ap, fmt);
     vprintf(fmt, ap);
     va_end(ap);
+
+    va_start(ap, fmt);
+    kaiho_panic_screen(fmt, ap);
+    va_end(ap);
+    kaiho_panic_addr((uintptr_t)__GET_CALLER());
 
     platform_halt(HALT_ACTION_HALT, HALT_REASON_SW_PANIC);
 }
@@ -38,11 +59,18 @@ void assert_fail_msg(const char* file, int line, const char* expression, const c
     vprintf(fmt, ap);
     va_end(ap);
 
+    va_start(ap, fmt);
+    kaiho_panic_screen(fmt, ap);
+    va_end(ap);
+    kaiho_panic_addr((uintptr_t)__GET_CALLER());
+
     platform_halt(HALT_ACTION_HALT, HALT_REASON_SW_PANIC);
 }
 
 void assert_fail(const char* file, int line, const char* expression) {
     printf("ASSERT FAILED at (%s:%d): %s\n", file, line, expression);
+    kaiho_panic_line(expression);
+    kaiho_panic_addr((uintptr_t)__GET_CALLER());
     platform_halt(HALT_ACTION_HALT, HALT_REASON_SW_PANIC);
 }
 

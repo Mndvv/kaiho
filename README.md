@@ -1,31 +1,77 @@
-# The Little Kernel Embedded Operating System
+# Kaiho
 
-The LK kernel is an SMP-aware kernel designed for small systems ported to a variety of platforms and cpu architectures.
+Kaiho is an experimental Little Kernel port for the Xiaomi POCO M5 (`rock` /
+`stone`), based on the MediaTek MT6789 (Helio G99). The goal is to replace the
+device's LK stage and eventually boot a headless Linux system from UFS.
 
-It is used in a variety of open source and closed source projects, notably the bootloader for a lot of Android phones of various make.
+> **Status: bring-up only.** Kaiho runs as BL33 through early platform
+> initialization and displays diagnostics, but it does **not** boot Linux yet.
+> UFS `DME_LINKSTARTUP` fails before peer communication or storage transfers.
+> See [Project status](docs/PROJECT_STATUS.md) before building or testing.
 
-See https://github.com/littlekernel/lk for the latest version.
+## What works
 
-For comprehensive documentation, see [Index](docs/index.md).
+- The Kaiho image runs through LK early initialization on the device without a
+  panic or boot loop when loaded through the project's signed WRAP path.
+- ARM64 startup, exception reporting, interrupt/timer support, and on-screen
+  framebuffer diagnostics are integrated for the MT6789 target.
+- The Linux boot flow is implemented: UFS boot-image reads, Android boot/vendor
+  boot parsing, gzip kernel staging, DTB selection, and the MediaTek kernel
+  handoff. This flow remains unverified on-device because UFS startup fails
+  first.
 
-## High Level Features
+## Current blocker
 
-- Fully-reentrant multi-threaded preemptive kernel
-- Portable to many 32 and 64 bit architectures
-- Support for wide variety of embedded and larger platforms
-- Powerful modular build system
-- Large number of utility components selectable at build time
+UFS link startup fails during `DME_LINKSTARTUP`: the host reports UIC error
+without completion or `DEVICE_PRESENT`. The latest internal MTK probe reports
+link-UP before cold initialization and link-DOWN immediately after HBA enable.
+Stock LK also resets the HBA/device before its own link-startup sequence, so
+the current focus is comparing its post-HBA setup with Kaiho's. No tested build
+has reached a UTP storage transfer or Linux handoff.
 
-## Supported architectures
+## Build
 
-- ARM32
-  - Cortex-M class cores (armv6m - armv8m)
-  - ARMv7+ Cortex-A class cores
-- ARM64
-  - ARMv8 and ARMv9 cores
-- RISC-V 32 and 64bit bit in machine and supervisor mode
-- x86-32 and x86-64
-- Motorola 68000
-- MIPS
-- OpenRISC 1000
-- VAX (experimental)
+Requirements:
+
+- Linux build host
+- GNU Make and standard build utilities
+- Arm GNU Toolchain 14.2 for `aarch64-none-elf`
+
+The local `build.sh` can download the toolchain if it is missing. To build the
+WRAP-linked LK image for this device:
+
+```bash
+cd kaiho
+export PATH="$PWD/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin:$PATH"
+export CROSS_COMPILE=aarch64-none-elf-
+export TOOLCHAIN_PREFIX=aarch64-none-elf-
+
+make mt6789-rock_kaiho \
+  KAIHO_BOOT_CHAINLOAD=0 \
+  KAIHO_BOOT_LINUX=0 \
+  DEBUG=1 \
+  -j"$(nproc)"
+```
+
+The raw LK binary is written under `build-mt6789-rock_kaiho/`. **Do not flash
+that raw binary.** The POCO M5 secure-boot flow requires the project's
+device-specific signed WRAP packaging process using the correct stock combo
+image. Never flash a preloader or treat the root `lk.img` combo container as a
+flat LK executable.
+
+`KAIHO_BOOT_LINUX=1` enables the experimental Linux boot flow; it is not a
+working Linux boot option yet. UFS experiments are controlled by the
+`KAIHO_UFS_*` variables in
+[`target/mt6789-rock_kaiho/rules.mk`](target/mt6789-rock_kaiho/rules.mk).
+Keep experimental reset and debug-probe settings explicit in test builds.
+
+## Project notes
+
+- [Project status, tested results, completed work, and TODOs](docs/PROJECT_STATUS.md)
+- [Little Kernel upstream](https://github.com/littlekernel/lk)
+- [POCO M5 device tree](https://github.com/picasso09/device_xiaomi_rock)
+- [Xiaomi kernel source, `rock-u-oss`](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/rock-u-oss)
+- [MTK G99 U-Boot reference](https://github.com/mnnoee/u-boot-mtk-g99)
+
+This project remains experimental and device-specific. A successful LK
+bring-up is not evidence that Linux, storage, or recovery paths are working.
