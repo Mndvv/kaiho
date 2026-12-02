@@ -1,6 +1,6 @@
 # Kaiho project status
 
-**Last updated:** 2026-12-02<br>
+**Last updated:** 2026-12-03<br>
 **Target:** Xiaomi POCO M5 (`rock` / `stone`), MediaTek MT6789 / Helio G99<br>
 **Overall state:** Experimental bring-up; Linux is not booting yet.
 
@@ -35,10 +35,10 @@ driver's untouched sentinels.
 The probe runs before this attempt's HBA/reset and LINKSTARTUP. It establishes
 that peer communication failed at that snapshot, despite HCS reporting
 DEVICE_PRESENT/UIC-ready and the MTK probe's decoded link-up state. Since no
-LINKSTARTUP had yet been issued in this init sequence, this does not establish
-whether a pre-HBA peer read should succeed or explain the later startup
-failure. It does establish that the local status/probe indications alone do
-not prove peer commands work. The MTK probe value changed from `0x21100001`
+LINKSTARTUP had yet been issued in this init sequence, the reads are not
+informative: source shows a peer DME read cannot succeed while the link is
+down (see "Peer-DME reads" below). The only link evidence is the LINKSTARTUP
+result and the UIC error registers. The MTK probe value changed from `0x21100001`
 to `0x21100081`; only an undecoded bit differs. Do not infer meaning from
 that bit. After cold init, LINKSTARTUP still fails with `HCS=0x8`, `IS=0x4`,
 and `UECPA=0x80000010`; no UTP or Linux handoff occurred.
@@ -71,6 +71,43 @@ Other tested platform state is already good:
 
 These are measured constraints, not proof that the peer was usable before the
 cold-init sequence.
+
+## Peer-DME reads cannot succeed before LINKSTARTUP
+
+Handoff step 2 is answered from source: **no**, a pre-link `DME_PEER_GET` is
+not expected to work.
+
+- `include/ufs/ufshci.h` defines `UIC_CMD_RESULT_PEER_COMM_FAILURE = 0x08` as
+  the result when the host cannot reach the peer's DME. `DME_PEER_GET`
+  (opcode `0x03`) is addressed to the remote DME and travels over the
+  established UniPro link, so while the link is down `8` is the only possible
+  outcome.
+- `drivers/ufs/core/ufshcd.c` orders initialization the same way:
+  `ufshcd_link_startup()` runs first and any failure aborts the probe; the
+  link is marked "UniPro link is active now" only after it succeeds, and only
+  then do `ufshcd_verify_dev_init()` and device-parameter reads run.
+
+Therefore `pre=8/8/8` and the earlier `peer rc=8/8/8` results are the expected
+reply from a down link. They are neither evidence that the device is dead nor
+that it is healthy, and the earlier reading of them as independent proof of
+unreachability is withdrawn. `ufs_peer_probe()` remains valid only where it is
+already used, after a successful LINKSTARTUP.
+
+Re-reading the failure signature against the same header: `UECPA=0x80000010`
+is `UIC_PHY_ADAPTER_LAYER_ERROR` (bit 31) with code `0x10`,
+`UIC_PHY_ADAPTER_LAYER_GENERIC_ERROR`, a generic PA-layer error rather than a
+decoded handshake state. With `UECDL/UECN/UECT/UECDME=0` and no
+`UIC_COMMAND_COMPL`, the host PA never finished the command; `HCS=0x8` (UCRDY
+clear) agrees the controller is still holding it. The record says "the PA
+command failed generically and never completed"; it does not locate the
+handshake stage.
+
+If a further device test is run, it should observe the handshake rather than
+the peer: sample `IS`/`HCS` immediately after writing `REG_UIC_COMMAND` for
+LINKSTARTUP and record whether `IS.UIC_LINK_STARTUP` (`0x100`) or
+`IS.UIC_POWER_MODE` (`0x10`) asserts before `UIC_ERROR` (`0x4`). Presence of
+`UIC_LINK_STARTUP` separates "PA started and the device never answered" from
+"PA never started".
 
 ## Stock-LK sequence finding
 
@@ -188,10 +225,15 @@ without issuing the commands.
   HCS device-present bit was set, but all three peer reads failed (`m=0`).
 - [x] Read the pre-HBA peer probe's individual return codes and values:
   all three return UIC result 8 (`PEER_COMM_FAILURE`) before HBA/reset.
-- [ ] Compare the inherited pre-HBA state and stock BL2/LK `DME_LINKSTARTUP`
+- [x] Compare the inherited pre-HBA state and stock BL2/LK `DME_LINKSTARTUP`
   path; determine what the available source says about peer-DME reads before
-  startup. Do not repeat the failed UIC reset ladder, generic host-reset,
-  clock, rail, or retry variants without a source-backed distinction.
+  startup. Answer: they cannot succeed while the link is down, so the
+  `rc=8/8/8` snapshots are not evidence either way.
+- [ ] Observe the link-startup handshake itself (`IS`/`HCS` sampling for
+  `UIC_LINK_STARTUP`/`UIC_POWER_MODE` vs `UIC_ERROR`) before any new
+  sequence change. Do not repeat the failed UIC reset ladder, generic
+  host-reset, clock, rail, or retry variants without a source-backed
+  distinction.
 - [ ] Verify device-side peer DME reads after link startup.
 - [ ] Verify zero-data UTP command and `boot_a` reads; diagnose descriptor or
   transfer issues only after the peer is reachable.
@@ -203,8 +245,16 @@ without issuing the commands.
 The working copy is being used from WSL2/Linux at
 `/home/stark/rock-lk-oss/kaiho`; this is not a native Windows build. Run Git
 operations as Unix user `stark` for the configured GitHub authentication.
-Some generated build files are root-owned, so retain the current root build
-environment rather than changing Git's global safe-directory configuration.
+Some generated build files and the signed candidates were root-owned; they are
+now owned by `stark` (one-time `chown -R`), so the normal build runs without
+root:
+
+```sh
+PATH=$PWD/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin:$PATH \
+  make mt6789-rock_kaiho TOOLCHAIN_PREFIX=aarch64-none-elf- -j8
+```
+
+Do not change Git's global safe-directory configuration.
 
 Existing tools are already installed and should be reused:
 

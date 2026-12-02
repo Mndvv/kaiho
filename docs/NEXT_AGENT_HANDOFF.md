@@ -15,7 +15,11 @@ important finding before doing expensive work.
   commit a0c4c78d. Start from current HEAD on branch `kaiho`, remote
   https://github.com/Mndvv/kaiho.
 - Run Git operations as Unix user `stark` for configured GitHub auth. Build
-  outputs may be root-owned; do not change global Git safe-directory settings.
+  outputs and signed candidates used to be root-owned; they are now owned by
+  `stark`, so build without root:
+  `PATH=$PWD/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin:$PATH
+  make mt6789-rock_kaiho TOOLCHAIN_PREFIX=aarch64-none-elf- -j8`. Do not change
+  global Git safe-directory settings.
 - First inspect Git status and preserve any uncommitted user changes.
 - Read `README.md`, `docs/PROJECT_STATUS.md`, and
   `/home/stark/rock-lk-oss/HANDOVER_NOTES.md`, especially §§5.20s, 5.20t,
@@ -59,9 +63,10 @@ Interpretation, with the key caveat:
 - These peer reads ran before this attempt's HBA/reset and before its
   `DME_LINKSTARTUP`. They prove peer communication failed at that snapshot,
   despite HCS `0x10f` and the MTK probe's decoded link-up state. They do NOT
-  by themselves show that peer reads should succeed before a fresh LINKSTARTUP
-  or explain why the later LINKSTARTUP fails. Resolve this protocol/sequence
-  question from source and retained evidence; do not overstate the result.
+  show that peer reads should succeed before a fresh LINKSTARTUP, and source
+  confirms they cannot: a peer DME read needs the link up, so result `8` is
+  expected and is not evidence either way. See the "Peer-DME reads cannot
+  succeed before LINKSTARTUP" section of `docs/PROJECT_STATUS.md`.
 - After cold init, `DME_LINKSTARTUP` (UIC opcode `0x16`) still ends in UIC error
   (`IS=4`) without a completion result (`rc=ff`), with HCS `0x8` and generic
   UECPA `0x80000010`. This candidate stops before UTP; no storage or Linux
@@ -77,16 +82,20 @@ Interpretation, with the key caveat:
    `platform/mediatek/mt6789/mt_ufs.c`: when the pre-HBA peer probe executes,
    which controller/link state is inherited, what has been written before it,
    and what differs before the later `DME_LINKSTARTUP`.
-2. Compare that state and the complete host/UniPro setup to the stock LK and
-   BL2 paths using the correctly extracted stock payloads and retained Ghidra
-   project. Determine whether pre-HBA peer DME reads are expected to work
-   without a new LINKSTARTUP. Distinguish facts from hypotheses and cite the
-   disassembly/source ranges in the handover.
+2. (Answered 2026-12-03, see `docs/PROJECT_STATUS.md`.) Pre-HBA peer DME reads
+   are not expected to work: result `8` is the defined reply from a down link,
+   and Linux issues peer reads only after a successful link startup. Compare
+   the host/UniPro setup to stock LK/BL2 only for remaining discrepancies;
+   do not re-derive the peer-read point.
+
 3. Focus on the actual LINKSTARTUP prerequisites and the lower UniPro/M-PHY
    state rather than revisiting UTP descriptors: the latest init-only
-   candidates fail at LINKSTARTUP. Earlier UTP attempts also failed with peer
-   communication errors. The initial MTK `VS_LINK_UP` field and HCS
-   `DEVICE_PRESENT` are not, alone, proof of working peer communication.
+   candidates fail at LINKSTARTUP. The initial MTK `VS_LINK_UP` field and HCS
+   `DEVICE_PRESENT` are not, alone, proof of working peer communication. If a
+   further flash is made, sample `IS`/`HCS` after writing `REG_UIC_COMMAND` and
+   report whether `IS.UIC_LINK_STARTUP` (`0x100`) or `IS.UIC_POWER_MODE`
+   (`0x10`) asserts before `UIC_ERROR` (`0x4`) — that separates "PA started and
+   the device never answered" from "PA never started".
 4. Propose another flash only when a specific code/source discrepancy predicts
    a measurable result. Prefer an init-only signed-WRAP diagnostic that
    separates one hypothesis and prints UIC completion/result plus relevant
