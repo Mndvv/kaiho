@@ -1,4 +1,4 @@
-# Kaiho
+# 🏳️ Kaiho かいほう
 
 Kaiho is an experimental Little Kernel port for the Xiaomi POCO M5 (`rock` /
 `stone`), based on the MediaTek MT6789 (Helio G99). The goal is to replace the
@@ -13,7 +13,7 @@ device's LK stage and eventually boot a headless Linux system from UFS.
 
 - The Kaiho image runs through LK early initialization on the device without a
   panic or boot loop when loaded through the project's signed WRAP path.
-- ARM64 startup, exception reporting, interrupt/timer support, and on-screen
+- ARM64 startup, exception reporting, interrupt/timer   support, and on-screen
   framebuffer diagnostics are integrated for the MT6789 target.
 - The Linux boot flow is implemented: UFS boot-image reads, Android boot/vendor
   boot parsing, gzip kernel staging, DTB selection, and the MediaTek kernel
