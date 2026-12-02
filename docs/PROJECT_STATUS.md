@@ -109,6 +109,35 @@ LINKSTARTUP and record whether `IS.UIC_LINK_STARTUP` (`0x100`) or
 `UIC_LINK_STARTUP` separates "PA started and the device never answered" from
 "PA never started".
 
+## Device result: LINKSTARTUP actually completes (2026-12-03)
+
+The user flashed `rock-kaiho-ufs-ls-handshake-trace-init-only-test.bin`
+(SHA-256 `c7c0dbaaea82181167a5b6fabb1d641aefb2bfe036a21e02b1090dba93e7905c`)
+and reported `init st=0 hcs=f hce=1`, `link=0`, `peer=7`, `smc=0/0 retry=0`
+and the trace rows `L ls fs=4 h=8 t=1`, `L ls seen=404 e=4 t=1`,
+`L ls c=18 rc=0`.
+
+Reading: `DME_LINKSTARTUP` raised `UIC_ERROR` (~1 ms), then completed with
+result `0` at ~18 ms (`seen=0x404` = `UIC_ERROR|UIC_COMMAND_COMPL`). The
+immediate `-2` return on `UIC_ERROR` was aborting a command that was going to
+succeed, and every earlier `link=-2` failure carries the same signature. Root
+cause of the whole `DME_LINKSTARTUP` failure is the early error return, not
+the device or the link.
+
+Fix (commit `412a7250`): every `DME_LINKSTARTUP` now waits through
+`UIC_ERROR` until the completion bit and takes its result from `UICARG2[7:0]`;
+other UIC commands keep the old behaviour. This is the first change that
+altered behaviour rather than only observing it.
+
+**Candidate:**
+`rock-kaiho-ufs-linkstart-completion-wait-full-test.bin`, same flags but
+`KAIHO_UFS_INIT_ONLY=0`, so it runs the real init and proceeds to read
+`boot_a`/`vendor_boot_a` and hand off to Linux. LK payload 136,152 bytes
+(SHA-256 `41c35857050ca73c0e9ab31a1eecafc779e25b3bb77d8082ffb655890239ee1d`),
+signed WRAP 2,792,544 bytes (SHA-256
+`42317e23cf3b2d9f23252f0ca7e8920a7e3239a3882a58ae6ee3781e5dc48e28`), embedded
+payload verified against `lk.bin`. No device result yet.
+
 ## Link-startup wait-window trace (candidate)
 
 `uic_send()` now records what happens inside the `DME_LINKSTARTUP` wait
