@@ -11,7 +11,7 @@
  *       u8  data[];
  *   };
  *
- * Zombie/zones are page aligned inside the reserved window, so we find them by
+ * Zones are page aligned inside the reserved window, so we find them by
  * scanning for the signature and then walk the ring (start..size, 0..start) to
  * keep the records in the order they were written. With
  * CONFIG_PSTORE_DEFLATE_COMPRESS every write is a zlib stream; the scan also
@@ -41,6 +41,11 @@ extern void kaiho_status(uint32_t row, const char *s);
 
 #define LOG_ROWS        14
 #define LOG_COLS        88
+
+/* kaiho_status() row for the log block: absolute text row is STATUS_ROW_BASE
+ * (21) + this, at 24 px/cell, so 20 puts the block at y=984..1332 — under the
+ * damaged band of the test panel. 45 moves it to y=1584..1944. */
+#define PSTORE_ROW_BASE 45u
 
 static uint32_t ld32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -185,6 +190,21 @@ void mt_pstore_mark_jump(void) {
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+static void scan_text(const uint8_t *p, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        size_t q = i;
+        while (q < n && (p[q] == '\n' || p[q] == '\r' ||
+                         (p[q] >= 0x20 && p[q] < 0x7f)))
+            q++;
+        if (q - i >= 24) {
+            log_put((const char *)p + i, q - i);
+            log_put("\n", 1);
+        }
+        i = (q > i) ? q : i + 1;
+    }
+}
+
 void mt_pstore_show_prev(void) {
     uint8_t *base = PSTORE_KVA(MT_PSTORE_PA);
     unsigned bufs = 0;
@@ -195,21 +215,38 @@ void mt_pstore_show_prev(void) {
             continue;
         uint32_t start = ld32(base + off + 4);
         uint32_t size = ld32(base + off + 8);
-        if (size < 4096 || size > MT_PSTORE_SIZE - 64 || start >= size)
+        /* Trust the signature, not a computed layout: the zone sizes the
+         * kernel picks depend on dump-oops and on how it splits the region,
+         * and rejecting a real header over that reads as "never written". */
+        if (!size || size > MT_PSTORE_SIZE)
             continue;
         bufs++;
-        const uint8_t *data = base + off + 16;
+        if (start > size)
+            start = 0;
+        const uint8_t *data = base + off + 12;
         scan_body(data + start, size - start);
         scan_body(data, start);
     }
 
     char line[LOG_COLS + 1];
     if (!bufs) {
-        kaiho_status(20, "L prv pstore: no buffer");
-        return;
-    }
-    if (!log_len) {
-        kaiho_status(20, "L prv pstore: buffer empty");
+        /* No DBGC header: show whatever text is in the window instead of
+         * going dark. Kernel console text here means ramoops wrote in a
+         * layout this reader does not model yet, which is still readable. */
+        scan_text(base, MT_PSTORE_SIZE);
+        if (!log_len) {
+            uint32_t nz = 0;
+            for (size_t off = 0; off < 0x8000; off += 4)
+                if (ld32(base + off))
+                    nz++;
+            snprintf(line, sizeof(line), "L prv pstore none %08x/%08x nz=%u",
+                     (unsigned)ld32(base), (unsigned)ld32(base + 4096), (unsigned)nz);
+            kaiho_status(PSTORE_ROW_BASE, line);
+            return;
+        }
+    } else if (!log_len) {
+        snprintf(line, sizeof(line), "L prv pstore %u zone(s), empty", bufs);
+        kaiho_status(PSTORE_ROW_BASE, line);
         return;
     }
 
@@ -224,11 +261,14 @@ void mt_pstore_show_prev(void) {
         }
     }
     char hdr[LOG_COLS + 1];
-    snprintf(hdr, sizeof(hdr), "L prv kernel log (tail), %u zone(s):", bufs);
-    kaiho_status(20, hdr);
+    if (bufs)
+        snprintf(hdr, sizeof(hdr), "L prv kernel log, %u zone(s):", bufs);
+    else
+        snprintf(hdr, sizeof(hdr), "L prv raw text, no DBGC sig:");
+    kaiho_status(PSTORE_ROW_BASE, hdr);
 
-    uint32_t row = 21;
-    for (size_t i = from; i < log_len && row < 21 + LOG_ROWS; i++) {
+    uint32_t row = PSTORE_ROW_BASE + 1;
+    for (size_t i = from; i < log_len && row < PSTORE_ROW_BASE + 1 + LOG_ROWS; i++) {
         size_t n = 0;
         while (i < log_len && log_text[i] != '\n' && n < LOG_COLS)
             line[n++] = log_text[i++];

@@ -1648,30 +1648,65 @@ void mt_ufs_link_dump(void) {
     kaiho_status(18, line);
 }
 
-status_t mt_ufs_read(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf) {
-    /* 32 blocks = 128 KiB per READ(10), well within the 256 KiB PRDT cap. */
-    const uint32_t chunk_blocks = 32;
+/* Timing of the last mt_ufs_read(), for the on-screen boot rows. */
+static uint64_t g_read_us;
+static uint32_t g_read_cmds;
+
+uint64_t mt_ufs_last_read_us(void) {
+    return g_read_us;
+}
+
+uint32_t mt_ufs_last_read_cmds(void) {
+    return g_read_cmds;
+}
+
+/* One READ(10) per 1 MiB (8 PRDT entries of 128 KiB). The earlier 32-block
+ * (128 KiB) chunk cost a full command round trip per 32 blocks, which measured
+ * as ~0.5 MB/s on this device; batching 8x more data per command removes
+ * seven of every eight round trips. */
+#ifndef KAIHO_UFS_CHUNK_BLOCKS
+#define KAIHO_UFS_CHUNK_BLOCKS 256u
+#endif
+
+status_t mt_ufs_read_blocks(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf,
+                            uint32_t chunk_blocks) {
     uint8_t *p = (uint8_t *)buf;
     uint32_t remaining = nblocks;
     int recovered = 0;
+    uint64_t t0 = ufs_cnt();
+    uint32_t cmds = 0;
+    if (!chunk_blocks)
+        chunk_blocks = KAIHO_UFS_CHUNK_BLOCKS;
+    status_t st = NO_ERROR;
     while (remaining) {
         uint32_t n = remaining > chunk_blocks ? chunk_blocks : remaining;
         status_t err = ufs_read10(lun, lba, n, p, (size_t)n * 4096u);
+        cmds++;
         if (err != NO_ERROR) {
-            if (recovered)
-                return err;
+            if (recovered) {
+                st = err;
+                break;
+            }
             /* One controller rebuild is cheap compared to losing the boot. */
             recovered = 1;
             kaiho_status(2, "L ufs: recover after read");
-            if (mt_ufs_recover() != 0)
-                return err;
+            if (mt_ufs_recover() != 0) {
+                st = err;
+                break;
+            }
             continue;
         }
         lba += n;
         p += (size_t)n * 4096u;
         remaining -= n;
     }
-    return NO_ERROR;
+    g_read_us = ((ufs_cnt() - t0) * 1000000u) / ufs_cnt_hz();
+    g_read_cmds = cmds;
+    return st;
+}
+
+status_t mt_ufs_read(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf) {
+    return mt_ufs_read_blocks(lun, lba, nblocks, buf, KAIHO_UFS_CHUNK_BLOCKS);
 }
 
 status_t mt_ufs_read_bytes(uint32_t lun, uint64_t byte_off, size_t nbytes, void *buf) {

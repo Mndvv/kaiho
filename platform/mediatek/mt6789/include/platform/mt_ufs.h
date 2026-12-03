@@ -25,6 +25,15 @@ status_t mt_ufs_init(void);
  * buf must be physically contiguous (it is, being a kaiho static/heap buffer). */
 status_t mt_ufs_read(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf);
 
+/* Same read with an explicit READ(10) chunk size (blocks, 0 = default). Used by
+ * the boot-time chunk benchmark; mt_ufs_read() uses the default chunk. */
+status_t mt_ufs_read_blocks(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf,
+                            uint32_t chunk_blocks);
+
+/* Elapsed time and READ(10) command count of the last mt_ufs_read*() call. */
+uint64_t mt_ufs_last_read_us(void);
+uint32_t mt_ufs_last_read_cmds(void);
+
 /* Rebuild HCE/link/lists after a failed transfer (clears a stuck doorbell).
  * Returns 0 on success, negative on the failing stage (see mt_ufs_init_stage). */
 int mt_ufs_recover(void);

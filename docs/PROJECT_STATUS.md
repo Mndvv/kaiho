@@ -671,3 +671,202 @@ Candidate `rock-kaiho-ufs-tramp-marker-test.bin` (2,792,544 B, SHA-256
 `e3e38ab20aeb3630a226da6cc2ddc1bdbb1fc0355f18c330e28456d081257cf4`), built with
 `KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1
 KAIHO_BOOT_DIRECT=1 KAIHO_UFS_STOCK_INIT=1 DEBUG=1`.
+
+## 2026-12-04 run: the kernel got a base DT — the stock flow merges `dtbo`
+
+`rock-kaiho-ufs-tramp-marker-test.bin` on device: green band and a silent hang,
+no red band. The band is painted before `br x1`, and no red means the kernel
+never faulted back into the trampoline's vectors, so it executed at least to
+`__primary_switched` (which installs Linux's own VBAR_EL1) and into
+`start_kernel` with its own MMU on. The failure is kernel-side and silent.
+
+Root cause found in the stock LK log (`expdb.log`, strings dump of the expdb
+partition): the stock flow loads the `dtbo` partition (68067 bytes) and merges
+it over LK's `lk_main_dtb` — `after overlay, fdt size(263702)` — before it
+inits display, GPIO, I2C and charger. The base DT (195699 bytes, `stock/
+lk_main_dtb.dtb`, has `__symbols__`) is only the platform template; the overlay
+adds the panel, PMIC and board GPIO nodes. Our flow handed the kernel the base
+DT only (`dtsz=0` in the stock `vendor_boot` v4 header, so nothing better was
+available): no panel node, no `console=tty0`, and early probe stops with no
+console — the observed silent hang.
+
+Also from the stock log: LK passes the detected panel name to the kernel
+(`lcm_name = dsi_panel_l19a_36_02_0a_dsc_vdo_lcm_drv`) and the framebuffer it
+is already scanning out.
+
+Changes (`mt_linux.c`):
+- `dtbo_apply()`: reads `dtbo_b` (0x5da00000) / `dtbo_a` (0x35a00000, GPT
+  lookup first), finds the DTBO magic (searched, the file is mkimg-wrapped),
+  validates the header/entry table, and applies entries with
+  `fdt_overlay_apply` until one takes. Staging buffer is the kernel's, free
+  after inflate.
+- `DTB_BUF_MAX` 0x40000 -> 0x100000: the merged tree is 263702 bytes on this
+  board, so 256 KiB was not even enough to hold it.
+- `atag,videolfb-lcmname` filled with the stock panel name (overridable via
+  `KAIHO_LCM_NAME`).
+- Row 17 now reports the merge: `L dtb mem=Y cpu=Y dtbo=<entry> <KiB>`.
+
+Candidate `rock-kaiho-ufs-dtbo-merge-test.bin` (2,792,544 B, SHA-256
+`1b654e9f8bb3dae6e4edf26f3912c3f459c24ecabbff599c3a387e7cd53f2f2d`), built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1
+KAIHO_BOOT_DIRECT=1 KAIHO_UFS_STOCK_INIT=1 DEBUG=1`; full clean build exits 0
+(only the pre-existing `-Wint-to-pointer-cast`/prototype warnings), and the
+packaged image contains the `dtbo_a`/`dtbo_apply` strings and the panel name.
+
+What to expect: `L dtb ... dtbo=0 257K` (merge took) instead of `ovl=n 191K`.
+If the overlay is what the kernel was missing, the panel should come up under
+fbcon and show the kernel's own log. If the merge fails, the row prints the
+`dtbo_apply` return code: -1 read, -2 no magic, -3 bad header, -4 size,
+-5 read, -6 no entry applied.
+
+## Run: dtbo=3/16777216 — the container is big-endian
+
+Test of `rock-kaiho-ufs-dtbo-merge-test.bin` gave `L dtb mem=Y cpu=Y
+dtbo=-3/16777216 191K`. The `-3` is the bad-header code, and the printed
+`entry_count` of 16777216 (0x01000000) is the give-away: Android's DTBO
+container (mkdtimg) stores the header and entry fields big-endian, while
+`dtbo_apply()` read them with the little-endian `rd32()`. A real
+`entry_count = 1` therefore read as 0x01000000, `total_size = 68067` as
+0xe3090100, and the size sanity check rejected it — so nothing was applied and
+the tree stayed at the bare 191 KiB base.
+
+- `mt_linux.c`: added `rd32be()`; magic search, `total/hsize/esz/count/eoff`
+  and each entry's `dt_size/dt_offset/id/rev` now use it. The FDT the entry
+  points at is still little-endian and untouched.
+- Reproduced the failure on the host with the device's own `dt/dt.0` wrapped in
+  a correct mkdtimg container: the old parse gives `total=0xe3090100
+  hsize=0x20000000 count=16777216 eoff=0x40000000 -> -3` (identical to the
+  screen row); the new parse gives `total=68067 hsize=32 esz=32 count=1
+  eoff=32 -> ok`, and `fdtoverlay base + dt.0` merges cleanly to 250610 bytes
+  carrying `atag,videolfb-islcmfound`/`lcmname`.
+
+Candidate `rock-kaiho-ufs-dtbo-be-test.bin` (2,792,544 B, SHA-256
+`7bb29409def1942d80ca4b88c7963d321febe23e5d5a1cebeb8d2af98f3f9cef`), same
+build flags as the previous image. Expect `L dtb ... dtbo=0 245K`; a negative
+number still means the code above.
+
+## Run: dtbo=-2/0 — magic constant and FDT alignment
+
+After the big-endian fix the row became `dtbo=-2/0 191K`: no magic found. Two
+mistakes behind it:
+
+1. `DTBO_MAGIC` still held the little-endian number `0x1eabb7d7`. Read with
+   `rd32be()` the on-disk bytes `d7 b7 ab 1e` are `0xd7b7ab1e`, so the scan
+   could never match. Constant corrected (GCC folds the compare back into
+   `cmp w, #0x1eabb7d7`, so the object shows the old number — that is the
+   optimised form, not stale code). The scan also steps one byte at a time now
+   so an unaligned mkimg header cannot hide the container.
+2. `fdt_check_header()` in `external/lib/fdt/fdt.c` rejects any FDT that is not
+   8-byte aligned. The container sits at `at` bytes into the partition, so the
+   entry's FDT pointer could be unaligned and every entry was skipped
+   (`-6`, "nothing applied"). The partition is now read into the staging buffer
+   shifted by `(8 - at%8)%8` so the container lands 8-byte aligned.
+
+Verified by compiling the real `dtbo_apply()` body natively against libfdt and
+feeding it a mkdtimg container built from the device's `dt/dt.0`: with the old
+code the container at an unaligned offset gives `rc=-6` (the screen's value);
+with the fix, wrappers of 0, 4, 8 and 513 bytes all give `rc=0` and a merged
+tree of 250610 bytes carrying `atag,videolfb-islcmfound`/`lcmname`.
+
+Candidate `rock-kaiho-ufs-dtbo-align-test.bin` (2,792,544 B, SHA-256
+`e41ea69cd61ec2b1eb078716123adeee5fb4619b82a580b3dac8f0a0a734a26b`). Expect
+`L dtb mem=Y cpu=Y dtbo=0 244K` (`fdt_pack` runs before the row, so the K is the
+real merged size).
+
+## Run: dtbo=0 245K — the overlay merges; the kernel is now the blind spot
+
+`rock-kaiho-ufs-dtbo-align-test.bin` produced `L dtb mem=Y cpu=Y dtbo=0 245K`,
+so the DTBO container, the entry and the merge all work. The screen still only
+shows LK's green stage band, which is drawn by LK, not the kernel: with no
+console the kernel's fate is invisible. (The trampoline's own band is a second
+green, so its presence does not prove the kernel ran either.)
+
+Next image gives the kernel a console: a `simple-framebuffer` node is added to
+the merged tree pointing at the buffer LK is already scanning out, plus
+`fbcon=nodefer`, so simplefb/simpledrm can bind at subsys_initcall and fbcon
+print the kernel log on the panel long before MTK DRM would.
+
+- `mt_linux.c`: builds `/framebuffer@fe06c000` (`compatible =
+  "simple-framebuffer"`, `reg = <0 0xfe06c000 0 0x9f6000>`, 1080x2400,
+  stride 4352, `a8r8g8b8`); the FDT cell values go through `cpu_to_fdt32()`,
+  otherwise the kernel would read the base byte-swapped. Appends
+  `fbcon=nodefer` and rewrites `chosen/bootargs`. New row 19: `L fb node ok`.
+
+The node construction was checked on the host against libfdt with the real
+merged tree: `rc=0`, and `dtc` decodes `reg = <0x00 0xfe06c000 0x00 0x9f6000>`,
+`stride = <0x1100>`, `width = <0x438>`, `height = <0x960>`. The first attempt
+wrote the cells little-endian and decoded as `0xc006fe...`; that caught the bug.
+
+Candidate `rock-kaiho-ufs-fbconsole-test.bin` (2,792,544 B, SHA-256
+`facf082a65db8c64148c24993021fe81e44ec2b364561384efd7529a9ca3618b`). If the kernel
+runs at all, its log should appear on the panel; a still-blank screen after the
+handoff then means it faults before simplefb binds.
+
+## Run: fbconsole=FAIL — this kernel has no console at all, and the FDT had a bug
+
+On device: `L dtb args FAIL`, `dtbo=0 1024K`, `L fb node ok`, then the green band
+and nothing. Two separate faults, both in code added by the previous image.
+
+1. `fdt_add_subnode(fdt, 0, "framebuffer@fe06c000")` inserts near the start of
+   the structure block and shifts everything after it, so the `choff` cached
+   before the call is stale: the final `fdt_setprop_string(choff, "bootargs")`
+   returned `FDT_ERR_BADOFFSET` (-4), which skipped `fdt_pack` — hence the 1 MiB
+   (unpacked) tree instead of 245K. Reproduced on the host against the real
+   merged tree. Root offsets must never be cached across a structural write.
+2. The console route cannot work in this kernel at all. `strings` on the exact
+   Image we boot (boot.img's kernel, verified: 16,538,700 B, same as the
+   partition payload) has zero hits for `simple-framebuffer`, `simpledrm`,
+   `fbcon`, `register_framebuffer` and `switching to colour frame buffer`. It
+   is a pure DRM kernel with no fbdev and no VT, so a framebuffer node and
+   `fbcon=nodefer` can never produce output, and `console=tty0` has nothing to
+   attach to. `ramoops`/`pstore` strings *are* present.
+
+Changes (`mt_linux.c`): the framebuffer node, `fbcon=nodefer`, the extra
+`console=tty0` and the `atag,videolfb-*` overrides are gone. LK paints the
+panel but never runs the LCM init sequence, so the shipped template
+(`islcm_inited = 0`) is the truthful state and MTK DRM does its own bring-up;
+overriding it claimed a panel LK had not programmed, with a hardcoded
+`KAIHO_LCM_NAME` while the DT lists two panel variants. The handoff now writes
+only `/chosen` properties, and nothing adds a node afterwards.
+
+Verified: firmware build exits 0 with no warnings for `mt_linux.c`; host replay
+of the new order against libfdt with the real merged tree returns `rc=0` for the
+ramoops node, bootargs, initrd props and `fdt_pack`, packs to 250,578 B and the
+result passes `fdt_check_header`. Packaged payload is byte-identical to the
+built `lk.bin`.
+
+Candidate `rock-kaiho-ufs-clean-dtb-test.bin` (2,792,544 B, SHA-256
+`08cb1c9a9a9b57d6668f4a47b717714d2a0fd2814d24709e949b888f3682efc7`). Expected rows:
+`L dtb args ok`, `L dtbo=0 245K`-ish (`dtbo=0 250K` packed), no `fb` row.
+
+Open: the kernel still dies before its first `device_initcall` (no ramoops
+buffer appears), and with no VT, no fbdev and no reachable UART there is no way
+to read a log from it. Remaining leads: `/memory` in the embedded DT says 1 GiB
+while the preloader logs `orig_dram start 0x40000000 size 0x80000000`, and stock
+LK patches several values into that DT before booting (memory size, videolfb,
+`pcba_config`) that this LK does not.
+
+## Initrd read throughput (2026-12-04)
+
+The initrd phase (`L reading initrd...` to `L initrd 34M ok`) took ~68 s on
+device while the 15.8 MB kernel read looked fast. Sizes from the boot images:
+`boot.img` kernel 16,538,700 B, ramdisk 2,545,074 B; vendor ramdisk (vendor_boot)
+33,534,084 B — so the phase is ~34.5 MB, dominated by the vendor ramdisk, and the
+implied throughput is ~0.5 MB/s with the old 32-block (128 KiB) READ(10) chunk:
+272 command round trips, ~250 ms each.
+
+Change: `mt_ufs_read_blocks()` in `mt_ufs.c` takes an explicit chunk size;
+`mt_ufs_read()` now defaults to `KAIHO_UFS_CHUNK_BLOCKS` = 256 blocks (1 MiB, 8
+PRDT entries of 128 KiB), cutting the vendor ramdisk to 32 commands. Every read
+records elapsed time and command count (`mt_ufs_last_read_us()`,
+`mt_ufs_last_read_cmds()`), shown on the boot rows:
+
+- row 5: `L kernel read ok <ms> n=<cmds>`
+- row 4: `L initrd <M>M ok <ms> n=<cmds>`
+- row 19: `L bnch 1M: 128K=<ms> 1M=<ms>` — same 1 MiB read twice, 32-block vs
+  256-block chunks, run just before the handoff. This separates per-command
+  overhead from real bandwidth in a single boot.
+
+Candidate `rock-kaiho-ufs-readbench-test.bin` (2,792,544 B, SHA-256
+`d9be9281a54ee2972bf512d65facac50f4741b7aca4fe86d1fdb1b81bdbb234b`), built with
+`KAIHO_BOOT_CHAINLOAD=0`. Target: vendor ramdisk read under 10 s (from ~68 s).

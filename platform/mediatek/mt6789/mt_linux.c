@@ -56,6 +56,8 @@
 #define VBOOT_A_OFF  0x31a00000ULL
 #define BOOT_B_OFF   0x54200000ULL
 #define VBOOT_B_OFF  0x58200000ULL
+#define DTBO_A_OFF   0x35a00000ULL
+#define DTBO_B_OFF   0x5da00000ULL
 
 /* Android boot control block inside misc: the legacy bootloader_message fills
  * the first 2048 bytes, bootloader_control follows it. */
@@ -69,11 +71,10 @@
  * kernel and the DTB. */
 #define RAMDISK_PA   0x66f00000ULL
 #define RAMDISK_MAX  0x04000000ULL   /* 64 MiB initrd ceiling */
-#define DTB_BUF_MAX  0x00040000      /* slack for the /chosen edits */
+#define DTB_BUF_MAX  0x00100000      /* base DT (191 KiB) + merged dtbo (257 KiB) */
 
-/* LK's live scanout buffer (kaiho_text.c FB_VA_BASE/FB_PA_OFF). Stock LK
- * passes its framebuffer to the kernel the same way, which is what lets the
- * kernel's console (console=tty0) draw on the panel. */
+/* LK's live scanout buffer (kaiho_text.c FB_VA_BASE/FB_PA_OFF), kept so the
+ * handoff can describe the panel state honestly if it ever drives it. */
 #define FB_BASE_PA   0xfe06c000u
 
 /* Fallback slot when misc has no valid BCB: 0 = a, 1 = b. If the chosen slot
@@ -223,6 +224,86 @@ static size_t cmdline_append(char *dst, size_t cap, size_t used,
 
 /* Clean+invalidate a physical range: the kernel is entered with caches off and
  * reads the initrd straight from DRAM. */
+/* The DT LK carries is the platform template. The stock LK always merges the
+ * `dtbo` partition over it (68067 bytes in, 263702 bytes out) before handing
+ * the blob to the kernel, and the overlay is what adds the panel, PMIC and
+ * board GPIO nodes. Without it the kernel finds no display to put tty0 on and
+ * stops in early probe with no console, which on the panel looks exactly like a
+ * silent hang.
+ *
+ * DTBO image: header { magic, total_size, header_size, entry_size, entry_count,
+ * entries_offset, page_size, version } then entries { dt_size, dt_offset, id,
+ * rev, custom[4] }, where dt_offset is absolute from the magic. The partition
+ * file is wrapped by mkimg, so the magic is searched for, not assumed at 0.
+ *
+ * Every field of the container header and of the entries is big-endian
+ * (mkdtimg); only the FDT the entry points at is little-endian. Read them
+ * through rd32be, never rd32. */
+#define DTBO_MAGIC  0xd7b7ab1eu   /* bytes d7 b7 ab 1e; read with rd32be */
+#define DTBO_MAX    0x00200000u
+
+static uint32_t rd32be(const void *p) {
+    const uint8_t *b = (const uint8_t *)p;
+    return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
+           ((uint32_t)b[2] << 8) | (uint32_t)b[3];
+}
+
+static int dtbo_apply(uint64_t part_off, void *base, unsigned *count_out) {
+    static uint8_t scan[8192] __attribute__((aligned(64)));
+    *count_out = 0;
+    if (ufs_read_aligned(part_off, sizeof(scan), scan) != NO_ERROR)
+        return -1;
+
+    size_t at = SIZE_MAX;
+    for (size_t i = 0; i + 32 <= sizeof(scan); i++) {
+        if (rd32be(scan + i) == DTBO_MAGIC) {
+            at = i;
+            break;
+        }
+    }
+    if (at == SIZE_MAX)
+        return -2;
+
+    const uint8_t *h = scan + at;
+    uint32_t total = rd32be(h + 4), hsize = rd32be(h + 8), esz = rd32be(h + 12);
+    uint32_t count = rd32be(h + 16), eoff = rd32be(h + 20);
+    *count_out = count;
+    if (total < hsize || total > DTBO_MAX || hsize < 32 || esz < 32 ||
+        count == 0 || count > 16 || eoff < hsize || eoff + count * esz > total)
+        return -3;
+
+    /* The entry has to be resident to apply it, and the kernel staging buffer
+     * is free by now: the compressed image was inflated out of it already.
+     * fdt_check_header() rejects any FDT that is not 8-byte aligned, and the
+     * container sits at `at` bytes into the partition, so shift the staging
+     * base to land the container on an 8-byte boundary. */
+    size_t need = (at + total + 4095) & ~(size_t)4095;
+    size_t skew = (8 - (at & 7)) & 7;
+    if (need + skew > 0x01000000)
+        return -4;
+    uint8_t *img = (uint8_t *)pa_to_kva(STAGING_PA) + skew;
+    if (ufs_read_aligned(part_off, need, img) != NO_ERROR)
+        return -5;
+
+    const uint8_t *t = img + at;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t *e = t + eoff + (size_t)i * esz;
+        uint32_t dsize = rd32be(e), doff = rd32be(e + 4);
+        if (dsize < 64 || doff < hsize || (uint64_t)doff + dsize > total)
+            continue;
+        void *ovl = (void *)(uintptr_t)(t + doff);
+        if (fdt_check_header(ovl) != 0 || fdt_totalsize(ovl) > dsize)
+            continue;
+        int orc = fdt_overlay_apply(base, ovl);
+        dprintf(CRITICAL, "boot: dtbo entry %u id=%u rev=%u size=%u -> %d\n",
+                (unsigned)i, (unsigned)rd32be(e + 8), (unsigned)rd32be(e + 12),
+                (unsigned)dsize, orc);
+        if (orc == 0)
+            return (int)i;
+    }
+    return -6;
+}
+
 static void flush_pa(uint64_t pa, size_t len) {
     if (!len)
         return;
@@ -321,6 +402,7 @@ status_t kaiho_boot_linux_from_storage(void) {
     /* The device GPT wins over the scatter template when it can be read. */
     uint64_t misc_off = MISC_OFF, boot_a_off = BOOT_A_OFF, boot_b_off = BOOT_B_OFF;
     uint64_t vboot_a_off = VBOOT_A_OFF, vboot_b_off = VBOOT_B_OFF;
+    uint64_t dtbo_a_off = DTBO_A_OFF, dtbo_b_off = DTBO_B_OFF;
     uint64_t part_size = 0;
     bool have_gpt = true, gpt_partial = false;
 
@@ -333,6 +415,10 @@ status_t kaiho_boot_linux_from_storage(void) {
     if (gpt_lookup("vendor_boot_a", &vboot_a_off, &part_size) != NO_ERROR)
         gpt_partial = true;
     if (gpt_lookup("vendor_boot_b", &vboot_b_off, &part_size) != NO_ERROR)
+        gpt_partial = true;
+    if (gpt_lookup("dtbo_a", &dtbo_a_off, &part_size) != NO_ERROR)
+        gpt_partial = true;
+    if (gpt_lookup("dtbo_b", &dtbo_b_off, &part_size) != NO_ERROR)
         gpt_partial = true;
 
     uint32_t bcb_magic = 0;
@@ -381,6 +467,7 @@ status_t kaiho_boot_linux_from_storage(void) {
 
     uint64_t boot_off = chosen ? boot_b_off : boot_a_off;
     uint64_t vboot_off = chosen ? vboot_b_off : vboot_a_off;
+    uint64_t dtbo_off = chosen ? dtbo_b_off : dtbo_a_off;
     if (chosen == 0)
         memcpy(hdr, hdr_alt, sizeof(hdr));
     if (chosen != want)
@@ -414,7 +501,10 @@ status_t kaiho_boot_linux_from_storage(void) {
         kaiho_status(5, "L kernel read failed");
         return err;
     }
-    kaiho_status(5, "L kernel read ok");
+    snprintf(line, sizeof(line), "L kernel read ok %llums n=%u",
+             (unsigned long long)(mt_ufs_last_read_us() / 1000u),
+             mt_ufs_last_read_cmds());
+    kaiho_status(5, line);
 
     /* ---- decompress / copy to the load address ---- */
     uint8_t *kdst = (uint8_t *)pa_to_kva(KERNEL_PA);
@@ -460,6 +550,8 @@ status_t kaiho_boot_linux_from_storage(void) {
                 memcmp(vhdr, "VNDRBOOT", 8) == 0;
     uint8_t *rd = (uint8_t *)pa_to_kva(RAMDISK_PA);
     rd_len = 0;
+    unsigned long long rd_us = 0;
+    uint32_t rd_cmds = 0;
     if (ramdisk_size && ramdisk_size <= RAMDISK_MAX) {
         uint64_t koff = page + ((kernel_size + (uint64_t)page - 1) &
                                 ~((uint64_t)page - 1));
@@ -470,6 +562,8 @@ status_t kaiho_boot_linux_from_storage(void) {
             return err;
         }
         rd_len = ramdisk_size;
+        rd_us += mt_ufs_last_read_us();
+        rd_cmds += mt_ufs_last_read_cmds();
     }
     if (have_vhdr) {
         uint32_t vpage = rd32(vhdr + 12);
@@ -483,12 +577,15 @@ status_t kaiho_boot_linux_from_storage(void) {
                 rd_len = at + vrsize;
             else
                 dprintf(CRITICAL, "boot: vendor ramdisk read -> %d\n", (int)err);
+            rd_us += mt_ufs_last_read_us();
+            rd_cmds += mt_ufs_last_read_cmds();
         }
     }
-    dprintf(CRITICAL, "boot: initrd %zu bytes at 0x%llx\n", rd_len,
-            (unsigned long long)RAMDISK_PA);
+    dprintf(CRITICAL, "boot: initrd %zu bytes at 0x%llx (%llu ms, %u cmds)\n", rd_len,
+            (unsigned long long)RAMDISK_PA, rd_us / 1000u, rd_cmds);
     if (rd_len) {
-        snprintf(line, sizeof(line), "L initrd %uM ok", (unsigned)(rd_len >> 20));
+        snprintf(line, sizeof(line), "L initrd %uM ok %llums n=%u",
+                 (unsigned)(rd_len >> 20), rd_us / 1000u, rd_cmds);
         kaiho_status(4, line);
     } else {
         kaiho_status(4, "L initrd none");
@@ -497,6 +594,8 @@ status_t kaiho_boot_linux_from_storage(void) {
     /* ---- read the DTB from vendor_boot_a ---- */
     uint8_t *ddst = (uint8_t *)pa_to_kva(DTB_PA);
     size_t dtb_copied = 0;
+    int dtbo_rc = -1;
+    unsigned dtbo_cnt = 0;
     {
         if (have_vhdr) {
             uint32_t vpage = rd32(vhdr + 12);
@@ -554,6 +653,13 @@ status_t kaiho_boot_linux_from_storage(void) {
         if (rc != 0) {
             kaiho_status(6, "L dtb: no room");
         } else {
+            /* Merge the board's dtbo overlay before anything is patched: the
+             * stock flow always does, and the base DT alone has no panel or
+             * regulator nodes for the kernel to boot with. */
+            dtbo_rc = dtbo_apply(dtbo_off, ddst, &dtbo_cnt);
+            dprintf(CRITICAL, "boot: dtbo off=0x%llx entries=%u -> %d (%u bytes)\n",
+                    (unsigned long long)dtbo_off, dtbo_cnt, dtbo_rc,
+                    (unsigned)fdt_totalsize(ddst));
             /* Give the kernel a ramoops backend before anything else: it is the
              * only channel that can carry the kernel's own log back to us. */
             {
@@ -580,12 +686,16 @@ status_t kaiho_boot_linux_from_storage(void) {
                      "androidboot.slot_suffix=_%c androidboot.force_normal_boot=1",
                      chosen ? 'b' : 'a');
             used = cmdline_append(args, sizeof(args), used, suffix, sizeof(suffix));
-            /* Last console= wins for /dev/console, and fbcon only registers when
-             * tty0 is named: without this the kernel's own messages go to the
-             * serial port, which this board does not expose. */
-            if (!strstr(args, "console=tty0"))
-                used = cmdline_append(args, sizeof(args), used,
-                                      "console=tty0", 12);
+            /* No display props: LK paints the panel but never runs the LCM init
+             * sequence, so the shipped /chosen template (islcm_inited = 0) is
+             * the truthful state and lets the MTK DRM driver do its own panel
+             * bring-up. Overriding it made the kernel claim a panel it had not
+             * programmed. There is also no console to gain: this kernel has no
+             * VT and no fbdev at all (no fbcon, no simple-framebuffer, no
+             * register_framebuffer), so a framebuffer console cannot exist.
+             * Only /chosen properties are written here, and nothing adds a node
+             * after choff is resolved: fdt_add_subnode() at the root shifts the
+             * structure block and invalidates cached offsets. */
             rc = (choff >= 0) ? fdt_setprop_string(ddst, choff, "bootargs", args)
                               : -1;
             if (rc == 0 && rd_len) {
@@ -593,17 +703,6 @@ status_t kaiho_boot_linux_from_storage(void) {
                 if (rc == 0)
                     rc = fdt_setprop_u64(ddst, choff, "linux,initrd-end",
                                          RAMDISK_PA + rd_len);
-            }
-            /* The shipped videolfb props are an unfilled template (fb_base is
-             * garbage ASCII, islcm_inited is 0). Hand the kernel the buffer LK
-             * is already scanning out so console=tty0 can draw. */
-            if (rc == 0) {
-                if (fdt_setprop_u32(ddst, choff, "atag,videolfb-fb_base_l",
-                                    FB_BASE_PA) != 0 ||
-                    fdt_setprop_u32(ddst, choff, "atag,videolfb-fb_base_h", 0) != 0 ||
-                    fdt_setprop_u32(ddst, choff, "atag,videolfb-islcmfound", 1) != 0 ||
-                    fdt_setprop_u32(ddst, choff, "atag,videolfb-islcm_inited", 1) != 0)
-                    dprintf(CRITICAL, "boot: videolfb props not all present\n");
             }
             if (rc == 0)
                 fdt_pack(ddst);
@@ -625,18 +724,43 @@ status_t kaiho_boot_linux_from_storage(void) {
     }
     kaiho_status(9, "L DTB ready -> booting");
 
-    /* One row of DT facts before the handoff: a dtbo overlay blob passed as the
-     * base DT (no /memory, no /cpus, fragment@* children) panics the kernel
-     * before any console exists, which looks exactly like a silent hang. */
+    /* ---- READ(10) chunk benchmark ----
+     * The initrd read dominated the boot. Read the same 1 MiB twice, once with
+     * 32-block (128 KiB) commands and once with 256-block (1 MiB) commands: if
+     * the second is close to 8x faster the cost is per-command round trips, not
+     * bandwidth. Staging is free here (the kernel is already inflated). */
+    {
+        uint8_t *bs = (uint8_t *)pa_to_kva(STAGING_PA);
+        char bline[64];
+        status_t e1 = mt_ufs_read_blocks(0, vboot_off / 4096u, 256u, bs, 32u);
+        uint64_t t_small = mt_ufs_last_read_us();
+        status_t e2 = mt_ufs_read_blocks(0, vboot_off / 4096u, 256u, bs, 256u);
+        uint64_t t_big = mt_ufs_last_read_us();
+        snprintf(bline, sizeof(bline), "L bnch 1M: 128K=%llums 1M=%llums%s",
+                 (unsigned long long)(t_small / 1000u),
+                 (unsigned long long)(t_big / 1000u),
+                 (e1 || e2) ? " E" : "");
+        kaiho_status(19, bline);
+        dprintf(CRITICAL, "boot: chunk bench %llu/%llu us (%d/%d)\n",
+                t_small, t_big, (int)e1, (int)e2);
+    }
+
+    /* One row of DT facts before the handoff: whether the merged tree still has
+     * the memory and cpu nodes the kernel needs before any console exists, how
+     * the dtbo merge went, and how big the blob is. */
     {
         char dline[64];
         int mem_n = fdt_path_offset(ddst, "/memory");
         int cpu_n = fdt_path_offset(ddst, "/cpus");
-        int ovl_n = fdt_path_offset(ddst, "/fragment@0");
         unsigned kb = (unsigned)(fdt_totalsize(ddst) >> 10);
-        snprintf(dline, sizeof(dline), "L dtb mem=%c cpu=%c ovl=%c %uK",
-                 mem_n >= 0 ? 'Y' : 'n', cpu_n >= 0 ? 'Y' : 'n',
-                 ovl_n >= 0 ? 'Y' : 'n', kb);
+        if (dtbo_rc >= 0)
+            snprintf(dline, sizeof(dline), "L dtb mem=%c cpu=%c dtbo=%u %uK",
+                     mem_n >= 0 ? 'Y' : 'n', cpu_n >= 0 ? 'Y' : 'n',
+                     (unsigned)dtbo_rc, kb);
+        else
+            snprintf(dline, sizeof(dline), "L dtb mem=%c cpu=%c dtbo=%d/%u %uK",
+                     mem_n >= 0 ? 'Y' : 'n', cpu_n >= 0 ? 'Y' : 'n',
+                     dtbo_rc, dtbo_cnt, kb);
         kaiho_status(17, dline);
     }
 
