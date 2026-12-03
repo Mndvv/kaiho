@@ -599,3 +599,75 @@ the command line.
 - [Xiaomi kernel source, `rock-u-oss`](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/rock-u-oss)
 - [MTK G99 U-Boot reference](https://github.com/mnnoee/u-boot-mtk-g99)
 - [Little Kernel upstream](https://github.com/littlekernel/lk)
+
+## 2026-12-04 run: pstore-ramoops result and direct-entry candidate
+
+`rock-kaiho-ufs-pstore-ramoops-test.bin` on device: full boot flow completes,
+`L ramoops node ok`, cmdline seen, but `L prv jump 0` and
+`L prv pstore: no buffer`. The DRAM marker written just before the SMC did not
+survive the reset, so the pstore/ramoops post-mortem channel is dead on this
+device (preloader DRAM re-init or kernel overwrite of the region; the previous
+boot's kernel log cannot be recovered this way).
+
+Conclusion: ATF's `0xC2000115` call is still the least-trusted link (every SIP
+probe returned SMC_UNK and 0115 never returns). New switch
+`KAIHO_BOOT_DIRECT` (target `mt6789-rock_kaiho/rules.mk`, default 0): with
+`KAIHO_BOOT_DIRECT=1`, `kaiho_boot_linux()` skips all SMCs, writes the jump
+marker, sets breadcrumb `BC_CP_DIRECT (8)` and enters the kernel from the
+trampoline directly (EL1, MMU off, x0 = DTB).
+
+Candidate `rock-kaiho-ufs-direct-noatf-test.bin` (2,792,544 B, SHA-256
+`e03b0b4611fc5ac5a642271c111fc2b8181840d3f50064bb119d7bba31bed8db`) built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1
+KAIHO_BOOT_DIRECT=1 KAIHO_UFS_STOCK_INIT=1 DEBUG=1`. Payload verified to
+contain the direct-entry code (no `kaiho_boot_linux_smc` call in the linked
+`kaiho_boot_linux`).
+
+## 2026-12-04 run: direct entry hangs — missing cache flush in direct mode
+
+`rock-kaiho-ufs-direct-noatf-test.bin` on device: full flow, `L direct entry
+-> kernel`, then the device **hangs** instead of resetting. Sample still reads
+`L prv jump 0` / `L prv pstore: no buffer`, so DRAM really does not survive a
+reboot here — the ramoops channel is dead on this SoC, twice confirmed.
+
+Root cause found in code: `kaiho_boot_linux_smc()` cleaned the inflated Image
+and the DTB out of LK's D-cache, but `KAIHO_BOOT_DIRECT=1` skips that function
+entirely, so the kernel was entered with caches off while those regions were
+still dirty in LK's cache — the kernel read stale DRAM (garbage Image / FDT)
+and wedged silently.
+
+Fix: `platform/mediatek/mt6789/mt_linux.c` now flushes kernel (`klen`), initrd
+(`rd_len`) and the DTB (`DTB_BUF_MAX`) immediately before `kaiho_boot_linux()`
+for every path, plus `dsb sy`.
+
+Candidate `rock-kaiho-ufs-direct-flush-test.bin` (2,792,544 B, SHA-256
+`7d5f1d1b49b9260c5418ad2c7dfb0e4c87ec3a1f4722c1b7d605022f15664a12`), built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1
+KAIHO_BOOT_DIRECT=1 KAIHO_UFS_STOCK_INIT=1 DEBUG=1`. Verified in `lk.elf.lst`
+that the flow emits three `arch_clean_invalidate_cache_range` calls
+(0x40000000+klen, 0x66f00000+rd_len, 0x47c80000+0x40000) before the jump.
+
+## 2026-12-04 run: direct entry still hangs — visible trampoline markers
+
+`rock-kaiho-ufs-direct-flush-test.bin` on device: same silent hang after
+`L direct entry -> kernel`. Cache flushing was not the whole cause.
+
+Suspected cause (code, mt_boot.c): the handoff masked async aborts
+(`msr daifset, #0xf`) immediately before clearing SCTLR_EL1.M. The fetch that
+follows the MMU-off transition is then an SError, and a masked SError is never
+delivered: the core retries the aborted fetch forever with no vector taken.
+
+Changes:
+- `mt_boot.c`: `daifset #0xd` + `daifclr #0x4` so PSTATE.A is clear and the
+  abort is delivered to VBAR_EL1.
+- `mt_boot_entry.S`: the trampoline now paints a 60-row band at y=1400 in both
+  scanout buffers, uncached, before branching: green = CPU reached the handoff,
+  red = the kernel was entered and faulted straight back into our vector, no
+  band = the abort was never delivered (LK wedged at the SCTLR write).
+- `mt_linux.c`: row 17 prints DT facts (`dtb mem=Y cpu=Y ovl=n 85K`) — a dtbo
+  overlay passed as the base DT would panic the kernel with no console.
+
+Candidate `rock-kaiho-ufs-tramp-marker-test.bin` (2,792,544 B, SHA-256
+`e3e38ab20aeb3630a226da6cc2ddc1bdbb1fc0355f18c330e28456d081257cf4`), built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1
+KAIHO_BOOT_DIRECT=1 KAIHO_UFS_STOCK_INIT=1 DEBUG=1`.

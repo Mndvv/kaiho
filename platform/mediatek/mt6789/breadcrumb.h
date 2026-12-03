@@ -36,5 +36,6 @@ void bc_sram_checkpoint(uint32_t cp);
 #define BC_HANDOFF_MAGIC 0x48414E44u /* "HAND" */
 #define BC_CP_ATF_IN  6u             /* SMC issued but never returned */
 #define BC_CP_ATF_OUT 7u             /* SMC returned: ATF refused to take over */
+#define BC_CP_DIRECT  8u             /* kaiho entered the kernel by itself */
 void bc_handoff_put(uint32_t cp, uint32_t arg);
 bool bc_handoff_get(uint32_t *cp, uint32_t *arg);

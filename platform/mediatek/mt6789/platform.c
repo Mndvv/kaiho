@@ -486,7 +486,9 @@ void platform_init(void) {
         kaiho_status(0, "L boot flow: starting");
         dprintf(CRITICAL, "platform_init: KAIHO_BOOT_LINUX enabled\n");
         status_t berr = kaiho_boot_linux_from_storage();
-        kaiho_status(1, "L boot flow returned (no handoff)");
+        /* Reaching this line means the ATF SMC came back instead of booting;
+         * kaiho_status(11/12) in mt_boot.c carries the id and the result. */
+        kaiho_status(1, "L flow returned, ATF said no");
         dprintf(CRITICAL, "platform_init: boot flow returned %d\n", berr);
     }
 #endif
@@ -499,9 +501,10 @@ void platform_init(void) {
 #if KAIHO_BOOT_CHAINLOAD
     /* Deterministic termination: hold ~3 s so all 3 bands are visible, then
      * TOPRGU SWSYSRST warm reset so every attempt lands in preloader/expdb.
-     * GPT4 free-runs at 13 MHz (mt_gpt.h GPT4_1MS_TICK): 39e6 ticks ~= 3 s. */
+     * GPT4 free-runs at 13 MHz (mt_gpt.h GPT4_1MS_TICK): 104e6 ticks ~= 8 s,
+     * long enough to read the SMC result rows before the reset. */
     volatile uint32_t t0 = DRV_Reg32(GPT4_DAT_REG);
-    while ((uint32_t)(DRV_Reg32(GPT4_DAT_REG) - t0) < 39000000u) { ; }
+    while ((uint32_t)(DRV_Reg32(GPT4_DAT_REG) - t0) < 104000000u) { ; }
     bc_puts("KAIHO_BOOT: issuing TOPRGU SWSYSRST warm reset now");
     dprintf(CRITICAL, "platform_init: TOPRGU SWSYSRST warm reset (chainload test)\n");
     DRV_WriteReg32(TOPRGU_BASE, 0x22000000);       /* WDT unlock key */

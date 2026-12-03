@@ -43,6 +43,11 @@ KAIHO_BOOT_LINUX ?= 0
 # valid Android boot image the other slot is used.
 KAIHO_BOOT_SLOT ?= 0
 
+# Enter the kernel from LK itself instead of asking ATF (see mt_boot.c). The
+# 0115 SMC never returns and the device then resets with no log, so this
+# compares the ATF handoff against a direct EL1 entry with x0 = DTB.
+KAIHO_BOOT_DIRECT ?= 0
+
 # Evidence-gated UFS cold initialization. When enabled, mt_ufs verifies the
 # existing power/clocks, uses the stock LK legacy-SiP device reset once, then
 # applies the stock DT-mapped HCI/UniPro/crypto resets in Linux's order before
@@ -117,6 +122,7 @@ GLOBAL_DEFINES += \
 	KAIHO_FB_ORIENT=$(KAIHO_FB_ORIENT) \
 	KAIHO_BOOT_LINUX=$(KAIHO_BOOT_LINUX) \
 	KAIHO_BOOT_SLOT=$(KAIHO_BOOT_SLOT) \
+	KAIHO_BOOT_DIRECT=$(KAIHO_BOOT_DIRECT) \
 	KAIHO_UFS_STOCK_INIT=$(KAIHO_UFS_STOCK_INIT) \
 	KAIHO_UFS_STOCK_PRELINK=$(KAIHO_UFS_STOCK_PRELINK) \
 	KAIHO_UFS_VENDOR_PRELINK=$(KAIHO_UFS_VENDOR_PRELINK) \

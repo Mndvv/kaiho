@@ -29,10 +29,12 @@ MODULE_SRCS += \
     $(LOCAL_DIR)/mt_msdc.c \
     $(LOCAL_DIR)/mt_dtb.c \
     $(LOCAL_DIR)/mt_boot.c \
+    $(LOCAL_DIR)/mt_boot_entry.S \
     $(LOCAL_DIR)/mt_bootimg.c \
     $(LOCAL_DIR)/mt_gzip.c \
     $(LOCAL_DIR)/mt_ufs.c \
     $(LOCAL_DIR)/mt_linux.c \
+    $(LOCAL_DIR)/mt_pstore.c \
     $(LOCAL_DIR)/breadcrumb.c \
     $(LOCAL_DIR)/kaiho_text.c
 

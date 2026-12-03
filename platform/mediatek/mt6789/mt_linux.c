@@ -37,9 +37,13 @@
 #include <platform/mt_boot.h>
 #include <platform/mt_bootimg.h>
 #include <platform/mt_gzip.h>
+#include <platform/mt_pstore.h>
 
 #if KAIHO_UFS_INIT_ONLY && !KAIHO_UFS_STOCK_INIT
 #error "KAIHO_UFS_INIT_ONLY requires KAIHO_UFS_STOCK_INIT=1"
+#endif
+#if KAIHO_BOOT_LINUX && !defined(KAIHO_BOOT_DIRECT)
+#error "KAIHO_BOOT_DIRECT must be defined in the build"
 #endif
 #if KAIHO_UFS_PRE_HBA_PEER_PROBE && !KAIHO_UFS_STOCK_INIT
 #error "KAIHO_UFS_PRE_HBA_PEER_PROBE requires KAIHO_UFS_STOCK_INIT=1"
@@ -236,6 +240,15 @@ status_t kaiho_boot_linux_from_storage(void) {
     status_t err;
 
     kaiho_status(1, "L boot: probing UFS...");
+    /* The kernel has no console we can see (CONFIG_VT is off and the UART is
+     * not wired out), so the previous boot's kernel log is read back from the
+     * ramoops window and drawn under the status block. */
+    mt_pstore_show_prev();
+    {
+        char jl[40];
+        snprintf(jl, sizeof(jl), "L prv jump=%u", mt_pstore_get_jump_count());
+        kaiho_status(19, jl);
+    }
     /* What the previous boot did on its way into ATF: cp=6 means the SMC was
      * issued and never returned (ATF took the kernel, which reset us); cp=7
      * means ATF refused and arg carries the SIP return code. */
@@ -406,6 +419,7 @@ status_t kaiho_boot_linux_from_storage(void) {
     /* ---- decompress / copy to the load address ---- */
     uint8_t *kdst = (uint8_t *)pa_to_kva(KERNEL_PA);
     uint64_t text_offset = 0;
+    size_t klen = 0;
     if (bootimg_is_gzip(staging, kernel_size)) {
         size_t out = 0;
         kaiho_status(6, "L inflating Image.gz...");
@@ -417,13 +431,16 @@ status_t kaiho_boot_linux_from_storage(void) {
         }
         dprintf(CRITICAL, "boot: inflated %u -> %zu bytes\n", kernel_size, out);
         kaiho_status(7, "L inflated ok");
+        klen = out;
     } else if (bootimg_is_arm64_image(staging, kernel_size)) {
         memcpy(kdst, staging, kernel_size);
         kaiho_status(6, "L raw Image copied");
+        klen = kernel_size;
     } else {
         /* Unknown container: copy as-is (may still be a valid Image). */
         memcpy(kdst, staging, kernel_size);
         kaiho_status(6, "L kernel copied (raw)");
+        klen = kernel_size;
     }
 
     if (bootimg_is_arm64_image(kdst, 64))
@@ -537,6 +554,14 @@ status_t kaiho_boot_linux_from_storage(void) {
         if (rc != 0) {
             kaiho_status(6, "L dtb: no room");
         } else {
+            /* Give the kernel a ramoops backend before anything else: it is the
+             * only channel that can carry the kernel's own log back to us. */
+            {
+                int prc = mt_pstore_add_dt(ddst);
+                if (prc != 0)
+                    dprintf(CRITICAL, "boot: ramoops node -> %d\n", (int)prc);
+                kaiho_status(16, prc == 0 ? "L ramoops node ok" : "L ramoops node FAIL");
+            }
             int choff = fdt_path_offset(ddst, "/chosen");
             if (choff < 0)
                 choff = fdt_add_subnode(ddst, 0, "chosen");
@@ -555,6 +580,12 @@ status_t kaiho_boot_linux_from_storage(void) {
                      "androidboot.slot_suffix=_%c androidboot.force_normal_boot=1",
                      chosen ? 'b' : 'a');
             used = cmdline_append(args, sizeof(args), used, suffix, sizeof(suffix));
+            /* Last console= wins for /dev/console, and fbcon only registers when
+             * tty0 is named: without this the kernel's own messages go to the
+             * serial port, which this board does not expose. */
+            if (!strstr(args, "console=tty0"))
+                used = cmdline_append(args, sizeof(args), used,
+                                      "console=tty0", 12);
             rc = (choff >= 0) ? fdt_setprop_string(ddst, choff, "bootargs", args)
                               : -1;
             if (rc == 0 && rd_len) {
@@ -578,12 +609,45 @@ status_t kaiho_boot_linux_from_storage(void) {
                 fdt_pack(ddst);
             dprintf(CRITICAL, "boot: fdt fixup rc=%d args='%s'\n", rc, args);
             kaiho_status(6, rc == 0 ? "L dtb args ok" : "L dtb args FAIL");
+            /* The panel is the only console we can read back, so show where
+             * the cmdline starts and ends: a blank screen after the handoff is
+             * then either a kernel without a console or a kernel already gone. */
+            {
+                char al[48];
+                size_t alen = strlen(args);
+                snprintf(al, sizeof(al), "L argA %.36s", args);
+                kaiho_status(17, al);
+                snprintf(al, sizeof(al), "L argB ...%.32s",
+                         alen > 32 ? args + alen - 32 : args);
+                kaiho_status(18, al);
+            }
         }
     }
     kaiho_status(9, "L DTB ready -> booting");
 
+    /* One row of DT facts before the handoff: a dtbo overlay blob passed as the
+     * base DT (no /memory, no /cpus, fragment@* children) panics the kernel
+     * before any console exists, which looks exactly like a silent hang. */
+    {
+        char dline[64];
+        int mem_n = fdt_path_offset(ddst, "/memory");
+        int cpu_n = fdt_path_offset(ddst, "/cpus");
+        int ovl_n = fdt_path_offset(ddst, "/fragment@0");
+        unsigned kb = (unsigned)(fdt_totalsize(ddst) >> 10);
+        snprintf(dline, sizeof(dline), "L dtb mem=%c cpu=%c ovl=%c %uK",
+                 mem_n >= 0 ? 'Y' : 'n', cpu_n >= 0 ? 'Y' : 'n',
+                 ovl_n >= 0 ? 'Y' : 'n', kb);
+        kaiho_status(17, dline);
+    }
+
     /* ---- hand off to Linux via ATF ---- */
+    /* kaiho_boot_linux_smc() flushes the Image and the DTB, but the direct
+     * entry path (KAIHO_BOOT_DIRECT=1) never reaches it. The kernel is entered
+     * with caches off, so everything we wrote through LK's D-cache must be
+     * cleaned here for both paths or the kernel reads stale DRAM. */
+    flush_pa(KERNEL_PA, klen);
     flush_pa(RAMDISK_PA, rd_len);
+    flush_pa(DTB_PA, DTB_BUF_MAX);
     __asm__ volatile("dsb sy" ::: "memory");
     return kaiho_boot_linux(entry, DTB_PA);
 }

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <platform/mt_typedefs.h>
+#include <arch/ops.h>
 #include "breadcrumb.h"
 
 #define BC_DRAM_SIZE    0x2000u   /* conservative slice of the 0x10000 log */
@@ -68,10 +69,16 @@ void bc_handoff_put(uint32_t cp, uint32_t arg) {
     base[1] = arg;                       /* payload first, magic last */
     base[0] = cp;
     base[2] = BC_HANDOFF_MAGIC;
+    /* These are cached writes through the kseg alias; the next boot (and ATF,
+     * which takes the CPU out of the SMC) reads the physical SRAM bytes. Without
+     * the clean every boot reported "prv none", so the record proved nothing. */
+    arch_clean_invalidate_cache_range((addr_t)(uintptr_t)base, 32);
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 bool bc_handoff_get(uint32_t *cp, uint32_t *arg) {
     volatile uint32_t *base = (volatile uint32_t *)BC_KVA(BC_HANDOFF_ADDR);
+    arch_invalidate_cache_range((addr_t)(uintptr_t)base, 32);
     if (base[2] != BC_HANDOFF_MAGIC)
         return false;
     if (cp) *cp = base[0];

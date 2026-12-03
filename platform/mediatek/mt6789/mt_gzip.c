@@ -401,3 +401,30 @@ int gz_inflate(const void *src, size_t src_len, void *dst, size_t dst_cap, size_
         *out_len = destlen;
     return 0;
 }
+
+/* zlib (RFC 1950) wrapper: 2-byte header, raw DEFLATE, 4-byte adler32. Used to
+ * unpack pstore records (CONFIG_PSTORE_DEFLATE_COMPRESS). */
+int gz_inflate_zlib(const void *src, size_t src_len, void *dst, size_t dst_cap,
+                    size_t *out_len, size_t *consumed) {
+    const unsigned char *in = (const unsigned char *)src;
+
+    if (src_len < 8)
+        return -1;
+    if ((in[0] & 0x0f) != 8 || (in[0] & 0x20))   /* CM=deflate, no preset dict */
+        return -1;
+    if ((((unsigned int)in[0] << 8) | in[1]) % 31)
+        return -1;
+
+    unsigned long destlen = dst_cap;
+    unsigned long srclen = src_len - 2;
+    int err = gz_inflate_raw((unsigned char *)dst, &destlen, in + 2, &srclen);
+    if (err != 0)
+        return err;
+    if (out_len)
+        *out_len = destlen;
+    if (consumed) {
+        size_t n = srclen + 2 + 4;   /* header + deflate + adler32 */
+        *consumed = (n > src_len) ? src_len : n;
+    }
+    return 0;
+}
