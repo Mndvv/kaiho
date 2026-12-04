@@ -172,21 +172,25 @@ static void put_px(uint32_t x, uint32_t y, uint32_t color, int o) {
     *(volatile uint32_t *)(fb_bases[1] + yoff) = color;
 }
 
-/* Clear a full text row band (CELL_H px tall) to bg, so each update replaces
- * the previous line of the same row (no stale text). */
-static void fb_clear_row(uint32_t row, uint32_t bg) {
-    uint32_t y0 = row * CELL_H;
+/* Cell size of the line being drawn. The default (3) is 24 px per glyph,
+ * which fits ~44 columns of the 1088 px panel; kaiho_fb_text_px() can ask for
+ * a smaller one so a whole kernel trace line fits on screen. */
+static uint32_t cur_scale = KAIHO_TEXT_SCALE;
+
+/* Clear a band of `h` pixels starting at y to bg, so each update replaces the
+ * previous line at the same place (no stale text). */
+static void fb_clear_band(uint32_t y0, uint32_t h, uint32_t bg) {
     fb_init_bases();
-    for (uint32_t y = 0; y < CELL_H; y++)
+    for (uint32_t y = 0; y < h; y++)
         for (uint32_t x = 0; x < FB_ROW_PX; x++)
             put_px(x, y0 + y, bg, g_orient);
 }
 
-static void fb_draw_char(uint32_t col, uint32_t row, unsigned char ch, uint32_t fg, uint32_t bg) {
+static void fb_draw_char(uint32_t col, uint32_t y0, unsigned char ch, uint32_t fg, uint32_t bg) {
     if (ch < 0x20 || ch > 0x7f) ch = '?';
     const uint8_t *g = font8x8[ch - 0x20];
-    uint32_t x0 = col * CELL_W;
-    uint32_t y0 = row * CELL_H;
+    uint32_t sc = cur_scale;
+    uint32_t x0 = col * GLYPH_W * sc;
 
     for (uint32_t gy = 0; gy < GLYPH_H; gy++) {
         uint8_t bits = g[gy];
@@ -194,22 +198,29 @@ static void fb_draw_char(uint32_t col, uint32_t row, unsigned char ch, uint32_t 
             /* font8x8_basic layout: MSB = leftmost pixel */
             uint32_t on = (bits >> (GLYPH_W - 1u - gx)) & 1u;
             uint32_t color = on ? fg : bg;
-            for (uint32_t sy = 0; sy < KAIHO_TEXT_SCALE; sy++)
-                for (uint32_t sx = 0; sx < KAIHO_TEXT_SCALE; sx++)
-                    put_px(x0 + gx * KAIHO_TEXT_SCALE + sx,
-                           y0 + gy * KAIHO_TEXT_SCALE + sy, color, g_orient);
+            for (uint32_t sy = 0; sy < sc; sy++)
+                for (uint32_t sx = 0; sx < sc; sx++)
+                    put_px(x0 + gx * sc + sx, y0 + gy * sc + sy, color, g_orient);
         }
     }
 }
 
-void kaiho_fb_text(uint32_t row, uint32_t fg, uint32_t bg, const char *s) {
+/* Draw one line at pixel row `y`, with glyph cells `scale` times 8x8 px.
+ * Columns are limited by the panel width, never by a fixed count. */
+void kaiho_fb_text_px(uint32_t y, uint32_t scale, uint32_t fg, uint32_t bg, const char *s) {
     if (!s) return;
-    fb_init_bases();
-    fb_clear_row(row, bg);
+    if (!scale) scale = 1;
+    cur_scale = scale;
+    fb_clear_band(y, GLYPH_H * scale, bg);
+    uint32_t cols = FB_ROW_PX / (GLYPH_W * scale);
     uint32_t col = 0;
-    for (; *s && col < 44; s++, col++)  /* ~44 cols visible at 1080/24px */
-        fb_draw_char(col, row, (unsigned char)*s, fg, bg);
+    for (; *s && col < cols; s++, col++)
+        fb_draw_char(col, y, (unsigned char)*s, fg, bg);
     __asm__ volatile("dsb sy" ::: "memory");
+}
+
+void kaiho_fb_text(uint32_t row, uint32_t fg, uint32_t bg, const char *s) {
+    kaiho_fb_text_px(row * CELL_H, KAIHO_TEXT_SCALE, fg, bg, s);
 }
 
 /* Orientation self-test: draw four large solid markers at the four corners of

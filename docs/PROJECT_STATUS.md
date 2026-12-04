@@ -921,3 +921,32 @@ value`), with KernelSU in the boot path. That is kernel side; LK can only change
 the handoff state (above) or bootargs.
 
 
+## Log block: full width, more lines, smaller cells
+
+The kernel trace you read on the panel is **LK's ramoops readback block**
+(`mt_pstore_show_prev()`), not the kernel painting its own console: the boot_a
+Image has no `fbcon`, no `vt`/`tty0` and no `register_framebuffer` (checked in
+the decompressed Image), so `console=tty0` never registers and the kernel has no
+way to write to the LCD. The kernel's ring buffer reaches the screen only
+because `pstore/ramoops` dumps it on panic and LK prints it on the next boot.
+
+That block used to draw 88 columns at 24 px cells, i.e. only **44 of them fit
+the 1088 px panel** — every trace line was cut mid-word, which is where the
+mangled symbols in earlier reports came from.
+
+Changes:
+- `kaiho_text.c`: `kaiho_fb_text_px(y, scale, ...)` draws one line at an
+  absolute pixel row with a caller-chosen cell size; the column limit is now
+  `FB_ROW_PX / (8 * scale)` instead of a fixed 44. `kaiho_fb_text(row, ...)`
+  keeps the 24 px status rows exactly as before.
+- `mt_pstore.c`: the log block uses 16 px cells (`PSTORE_SCALE 2`) at the same
+  y (1584) as before, so it stays below the damaged band, with **68 columns and
+  30 rows** (y=1584..2064).
+- `mt_pstore.c`: when zones exist but their bodies decode to nothing (record
+  headers or compression this reader does not model), it now falls back to the
+  raw-text scan instead of printing "empty" and stopping.
+
+`rock-kaiho-ufs-logview-test.bin` (2,792,544 B, SHA-256
+`929638811902ec77a7104216ef2e19181a21f6ffb780f623c01499901c26c99d`) is that
+change. Next boot should show the panic's own first line
+(`Kernel panic - not syncing: ...`), which has never fit on screen before.

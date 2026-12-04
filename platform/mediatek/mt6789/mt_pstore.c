@@ -26,7 +26,7 @@
 #include <platform/mt_gzip.h>
 #include <platform/mt_pstore.h>
 
-extern void kaiho_status(uint32_t row, const char *s);
+extern void kaiho_fb_text_px(uint32_t y, uint32_t scale, uint32_t fg, uint32_t bg, const char *s);
 
 #define PSTORE_KVA(pa) ((uint8_t *)(uintptr_t)((pa) | 0xffff000000000000ULL))
 
@@ -39,13 +39,21 @@ extern void kaiho_status(uint32_t row, const char *s);
 #define RAMOOPS_CONSOLE 0x00040000
 #define RAMOOPS_PMSG    0x00100000
 
-#define LOG_ROWS        14
-#define LOG_COLS        88
+/* The log block has its own pixel origin and cell size. It starts at the same
+ * y as the old 24 px block (status row 45 => (21+45)*24 = 1584), below the
+ * damaged band of the test panel, but at 16 px cells: 68 columns of the
+ * 1088 px panel instead of 44, so a kernel trace line is not cut mid-word.
+ * 30 rows run y=1584..2064. */
+#define PSTORE_PX_Y     1584u
+#define PSTORE_SCALE    2u
+#define LOG_ROWS        30
+#define LOG_COLS        68
 
-/* kaiho_status() row for the log block: absolute text row is STATUS_ROW_BASE
- * (21) + this, at 24 px/cell, so 20 puts the block at y=984..1332 — under the
- * damaged band of the test panel. 45 moves it to y=1584..1944. */
-#define PSTORE_ROW_BASE 45u
+/* One line of the log block, at the block's own (small) cell size. */
+static void log_line(uint32_t i, const char *s) {
+    kaiho_fb_text_px(PSTORE_PX_Y + i * 8u * PSTORE_SCALE, PSTORE_SCALE,
+                     0xFFFFFFFFu, 0xFF000000u, s);
+}
 
 static uint32_t ld32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -229,24 +237,21 @@ void mt_pstore_show_prev(void) {
     }
 
     char line[LOG_COLS + 1];
-    if (!bufs) {
-        /* No DBGC header: show whatever text is in the window instead of
-         * going dark. Kernel console text here means ramoops wrote in a
-         * layout this reader does not model yet, which is still readable. */
+    if (!log_len) {
+        /* Zones may be missing, or present with bodies this reader cannot
+         * decode (record headers, compression). Either way fall back to raw
+         * text in the window before reporting nothing: a panic trace that is
+         * half-binary is still worth seeing. */
         scan_text(base, MT_PSTORE_SIZE);
-        if (!log_len) {
-            uint32_t nz = 0;
-            for (size_t off = 0; off < 0x8000; off += 4)
-                if (ld32(base + off))
-                    nz++;
-            snprintf(line, sizeof(line), "L prv pstore none %08x/%08x nz=%u",
-                     (unsigned)ld32(base), (unsigned)ld32(base + 4096), (unsigned)nz);
-            kaiho_status(PSTORE_ROW_BASE, line);
-            return;
-        }
-    } else if (!log_len) {
-        snprintf(line, sizeof(line), "L prv pstore %u zone(s), empty", bufs);
-        kaiho_status(PSTORE_ROW_BASE, line);
+    }
+    if (!log_len) {
+        uint32_t nz = 0;
+        for (size_t off = 0; off < 0x8000; off += 4)
+            if (ld32(base + off))
+                nz++;
+        snprintf(line, sizeof(line), "L prv pstore none %u zone(s) %08x/%08x nz=%u",
+                 bufs, (unsigned)ld32(base), (unsigned)ld32(base + 4096), (unsigned)nz);
+        log_line(0, line);
         return;
     }
 
@@ -265,10 +270,10 @@ void mt_pstore_show_prev(void) {
         snprintf(hdr, sizeof(hdr), "L prv kernel log, %u zone(s):", bufs);
     else
         snprintf(hdr, sizeof(hdr), "L prv raw text, no DBGC sig:");
-    kaiho_status(PSTORE_ROW_BASE, hdr);
+    log_line(0, hdr);
 
-    uint32_t row = PSTORE_ROW_BASE + 1;
-    for (size_t i = from; i < log_len && row < PSTORE_ROW_BASE + 1 + LOG_ROWS; i++) {
+    uint32_t row = 1;
+    for (size_t i = from; i < log_len && row < 1 + LOG_ROWS; i++) {
         size_t n = 0;
         while (i < log_len && log_text[i] != '\n' && n < LOG_COLS)
             line[n++] = log_text[i++];
@@ -278,7 +283,7 @@ void mt_pstore_show_prev(void) {
             if ((unsigned char)line[k] < 0x20 || (unsigned char)line[k] > 0x7e)
                 line[k] = '.';
         line[n] = '\0';
-        kaiho_status(row++, line);
+        log_line(row++, line);
         while (i < log_len && log_text[i] != '\n')
             i++;
     }

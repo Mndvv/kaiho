@@ -12,6 +12,11 @@
  */
 void kaiho_fb_text(uint32_t row, uint32_t fg, uint32_t bg, const char *s);
 
+/* Same, but at an absolute pixel `y` with a caller-chosen cell `scale`
+ * (8x8 px * scale). A smaller scale fits more columns of the 1088 px panel;
+ * the column count is taken from the panel width, not hard-coded. */
+void kaiho_fb_text_px(uint32_t y, uint32_t scale, uint32_t fg, uint32_t bg, const char *s);
+
 /*
  * Stride calibration screen (see kaiho_text.c): draws a solid 300x300 square
  * at stride 4320 plus the same test string at three candidate strides, each

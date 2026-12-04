@@ -25,7 +25,8 @@
  * opened with room (fdt_open_into). Returns 0 or a negative fdt error. */
 int mt_pstore_add_dt(void *fdt);
 
-/* Draw the tail of the previous boot's kernel console (rows 20..34). */
+/* Draw the tail of the previous boot's kernel log in the block at
+ * PSTORE_PX_Y, 68 columns of 16 px cells. */
 void mt_pstore_show_prev(void);
 
 /* Record in DRAM that kaiho is about to enter the kernel, and report on the
