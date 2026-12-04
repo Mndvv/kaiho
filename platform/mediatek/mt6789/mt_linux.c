@@ -768,6 +768,10 @@ status_t kaiho_boot_linux_from_storage(void) {
         kaiho_status(17, dline);
     }
 
+    /* All reads are done: hand the kernel the link state its own ufs-mtk driver
+     * expects at probe, and say on screen whether the drop took. */
+    mt_ufs_link_restore();
+
     /* ---- hand off to Linux via ATF ---- */
     /* kaiho_boot_linux_smc() flushes the Image and the DTB, but the direct
      * entry path (KAIHO_BOOT_DIRECT=1) never reaches it. The kernel is entered

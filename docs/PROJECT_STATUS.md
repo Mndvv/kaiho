@@ -890,3 +890,34 @@ if the change made reads slower. Rows:
 - row 12: `L pwrb p=<PA_PWRMODE> g=<tx/rx gear> q=<peer pwr> <KB/s>` before
 - row 13: `L pwra ... <KB/s>` after (a `pwrr` row 12 appears only on fallback)
 
+### Result: the link was in PWM slow mode (fixed)
+
+On device the probe read `pwrb p=55 g=1/1 q=55` and `pwra p=11 g=3/3 q=11`, i.e.
+PA_PWRMODE 0x55 is `(PWR_SLOW_MODE<<4)|(PWM_G1)` on both sides and the change put
+both host and peer into `(PWR_FAST_MODE<<4)|(HS_G3)`. The phase timings are the
+authoritative numbers:
+
+| phase | PWM (before) | HS-G3 (after) | rate |
+| --- | --- | --- | --- |
+| initrd 34.5 MB, 35 cmds | 58808 ms | **40 ms** | ~860 MB/s |
+| kernel 15.8 MB, 16 cmds | 26899 ms | **18 ms** | ~880 MB/s |
+
+~1470x on the initrd phase, and the boot hang (`PM: calling irq_gc`) is gone — it
+was the slow link, not a kernel bug. Budget from here on: initrd read **under
+1 s** (currently 40 ms); anything above that is a regression.
+
+`rock-kaiho-ufs-hsg3-handoff-test.bin` (2,792,544 B, SHA-256
+`7c170220f8b7790572b64e6f12b10ffd2a87fc475bb24c716738d8981b4d6d6d`) adds
+`mt_ufs_link_restore()`, called just before the handoff: it drops the link back to
+PWM-G1 (`ufs_pwr_slow()`) and re-measures on row 14 `L pwrrst ...`, so the kernel
+gets the link state its own ufs-mtk driver expects at probe instead of a live
+HS-G3 link with LK's PA settings still applied. The 256 KiB probe row's KB/s figure
+runs faster than the link's physical rate (timer resolution), so treat it as a
+direction indicator; use the phase rows for real rates.
+
+After this fix the kernel reaches userspace and panics inside
+`__arm64_sys_init_module -> load_module` (varying offsets, sometimes `bad PC
+value`), with KernelSU in the boot path. That is kernel side; LK can only change
+the handoff state (above) or bootargs.
+
+

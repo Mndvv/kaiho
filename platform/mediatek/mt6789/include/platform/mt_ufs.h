@@ -73,6 +73,9 @@ void mt_ufs_link_dump(void);
  * again; leaves the link in whichever mode is faster. Fills rows 12/13. */
 void mt_ufs_pwr_probe(void);
 
+/* Drop the link back to PWM-G1 for the handoff and re-measure; fills row 14. */
+void mt_ufs_link_restore(void);
+
 /* Read-only controller/platform snapshot for an initialization failure. This
  * sends no UIC command and is safe even when HCE or the link is down. */
 void mt_ufs_init_dump(void);

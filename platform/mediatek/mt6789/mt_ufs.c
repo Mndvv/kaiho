@@ -178,9 +178,11 @@
 
 /* PA power modes (UFS) and HS gear rate series. */
 #define PWR_FAST_MODE      1
+#define PWR_SLOW_MODE      0
 #define PWR_FASTAUTO_MODE  4
 #define PA_HS_MODE_B       2
 #define UFS_HS_G3          3
+#define UFS_PWM_G1         1
 
 /* HCS bits 10:8 = UPMCRS (UIC power mode change status). 1 = PWR_LOCAL. */
 #define HCS_UPMCRS_MASK    0x700u
@@ -1418,6 +1420,38 @@ static int ufs_change_pwr_mode(void) {
     return r;
 }
 
+/* Put the link back into PWM-G1 slow mode once LK is done reading.
+ *
+ * The reads are finished by then, so slow mode costs nothing here, and it hands
+ * the kernel the link state its own ufs-mtk driver expects at probe instead of a
+ * live HS-G3 link with LK's PA settings still applied. */
+static int ufs_pwr_slow(void) {
+    uint32_t lane_rx = 0, lane_tx = 0;
+    dme_get(PA_CONNECTEDRXDATALANES, 0, &lane_rx);
+    dme_get(PA_CONNECTEDTXDATALANES, 0, &lane_tx);
+    if (lane_rx == 0) lane_rx = 1;
+    if (lane_tx == 0) lane_tx = 1;
+
+    dme_set(PA_TXGEAR, 0, UFS_PWM_G1);
+    dme_set(PA_RXGEAR, 0, UFS_PWM_G1);
+    dme_set(PA_TXTERMINATION, 0, 0);
+    dme_set(PA_RXTERMINATION, 0, 0);
+    dme_set(PA_ACTIVETXDATALANES, 0, lane_tx);
+    dme_set(PA_ACTIVERXDATALANES, 0, lane_rx);
+
+    int r = uic_send(UIC_CMD_DME_SET, UIC_ARG_MIB(PA_PWRMODE), 0,
+                     (PWR_SLOW_MODE << 4) | PWR_SLOW_MODE);
+    g_pwr_uic_rc = g_last_uic_rc;
+    for (uint32_t i = 0; i < 2000; i++) {
+        if ((ureg(REG_HCS) & HCS_UPMCRS_MASK) == UPMCRS_PWR_LOCAL)
+            break;
+        ufs_udelay(100);
+    }
+    dprintf(CRITICAL, "ufs: pwr slow rc=%d uic=%u HCS=0x%x\n", r,
+            (unsigned)g_pwr_uic_rc, ureg(REG_HCS));
+    return r;
+}
+
 /* ---- link speed probe ------------------------------------------------------
  * A PWM (slow-mode) link moves a fraction of a MB/s no matter how large the
  * command is; HS-G3 moves hundreds of MB/s. Timing one 256 KiB read before and
@@ -1471,6 +1505,11 @@ void mt_ufs_pwr_probe(void) {
     pwr_probe_row(13, "pwra", after);
     dprintf(CRITICAL, "ufs: pwr probe before=%u KB/s after=%u KB/s retry=%u rc=%d\n",
             before, after, retry, rc);
+}
+
+void mt_ufs_link_restore(void) {
+    ufs_pwr_slow();
+    pwr_probe_row(14, "pwrrst", pwr_probe_kbs(PWR_PROBE_LBA));
 }
 
 void mt_ufs_init_dump(void) {
