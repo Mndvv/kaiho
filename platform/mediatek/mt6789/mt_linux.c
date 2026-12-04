@@ -768,6 +768,17 @@ status_t kaiho_boot_linux_from_storage(void) {
         kaiho_status(17, dline);
     }
 
+    /* The captured kernel log is already in DRAM (it came back from ramoops).
+     * Put the whole thing into expdb before the link is restored to PWM, so it
+     * can be pulled with `mtk r expdb` instead of being read off the panel. */
+    {
+        uint64_t exp_off = 0, exp_size = 0;
+        if (gpt_lookup("expdb", &exp_off, &exp_size) == NO_ERROR)
+            mt_pstore_dump_expdb(exp_off, exp_size);
+        else
+            kaiho_status(20, "L expdb: not in GPT");
+    }
+
     /* All reads are done: hand the kernel the link state its own ufs-mtk driver
      * expects at probe, and say on screen whether the drop took. */
     mt_ufs_link_restore();

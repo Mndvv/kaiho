@@ -25,6 +25,10 @@
 #include <platform/mt_typedefs.h>
 #include <platform/mt_gzip.h>
 #include <platform/mt_pstore.h>
+#include <platform/mt_ufs.h>
+
+/* UFS LU2 is the Android user area holding boot_a/boot_b/expdb. */
+#define UFS_LU2 2
 
 extern void kaiho_fb_text_px(uint32_t y, uint32_t scale, uint32_t fg, uint32_t bg, const char *s);
 
@@ -73,8 +77,12 @@ static void st32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24);
 }
 
-/* Rolling text buffer: always keeps the newest chars of the log. */
-static char log_text[4096];
+/* Rolling text buffer: always keeps the newest chars of the log. Large enough to
+ * hold a whole arm64 oops plus the console tail, because the same text is what
+ * gets written to the expdb dump (see mt_pstore_dump_expdb): on screen only the
+ * last LOG_ROWS wrapped lines are visible, off screen all of it is kept. */
+#define LOG_TEXT_MAX (192u * 1024u)
+static char log_text[LOG_TEXT_MAX] __attribute__((aligned(4096)));
 static size_t log_len;
 
 static void log_put(const char *s, size_t n) {
@@ -104,7 +112,7 @@ static bool zlib_header(const uint8_t *p, size_t left) {
 
 /* Walk one zone body in order: compressed records and/or plain text. */
 static void scan_body(const uint8_t *data, size_t len) {
-    static char out[4096];
+    static char out[RAMOOPS_RECORD];
     size_t p = 0;
 
     while (p < len) {
@@ -346,4 +354,106 @@ void mt_pstore_show_prev(void) {
         line[n] = '\0';
         log_line(row++, line);
     }
+}
+
+/* ---- expdb dump ------------------------------------------------------- *
+ *
+ * The on-screen block can only show LOG_ROWS wrapped lines; the whole captured
+ * log is kept in log_text, and this writes it to the expdb partition so it can
+ * be pulled off the device with `mtk r expdb` instead of being read off a
+ * photograph of a half-damaged panel.
+ *
+ * Record layout at the dump offset (all little endian):
+ *   0  "HLG1"      magic
+ *   4  u32         text length
+ *   8  u32         crc32 of the text
+ *  12  u32         jump count (how many boots this DRAM window has survived)
+ *  16  u32         total record size in bytes, header block included
+ *  20  u32         reserved
+ *  24  u32         reserved
+ *  28  u32         reserved
+ *  32  text        (first block also padded with zeros to 4 KiB)
+ *
+ * The text itself starts on a 4 KiB boundary of its own (block 1), so it can be
+ * read with a single dd/fastboot read once the header has been checked.
+ */
+
+#define DUMP_MAGIC_LEN 4
+#define DUMP_HDR_BYTES 32u
+#define DUMP_TAIL      0x00400000ull   /* keep the record 4 MiB from the end    */
+
+static void put32(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t dump_crc32(const uint8_t *p, size_t n) {
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++)
+            c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+static uint8_t dump_hdr_blk[4096] __attribute__((aligned(4096)));
+static uint8_t dump_rd_blk[4096] __attribute__((aligned(4096)));
+
+/* part_off/part_size are the expdb partition's byte offset and size in bytes on
+ * LU2. Returns NO_ERROR when the record was written, flushed and read back. */
+status_t mt_pstore_dump_expdb(uint64_t part_off, uint64_t part_size) {
+    if (!log_len)
+        return ERR_NOT_FOUND;
+
+    /* Preloader writes its own expdb log at the front of the partition and grows
+     * it forward, so the record goes near the end where nothing else lands. */
+    uint64_t in_part = (part_size > 8ull * 1024 * 1024) ? part_size - DUMP_TAIL : 0;
+    uint64_t at = part_off + in_part;
+    size_t text_blks = (log_len + 4095u) / 4096u;
+    uint32_t total = (uint32_t)((1u + text_blks) * 4096u);
+
+    memset(dump_hdr_blk, 0, sizeof(dump_hdr_blk));
+    memcpy(dump_hdr_blk, "HLG1", DUMP_MAGIC_LEN);
+    put32(dump_hdr_blk + 4, (uint32_t)log_len);
+    put32(dump_hdr_blk + 8, dump_crc32((const uint8_t *)log_text, log_len));
+    put32(dump_hdr_blk + 12, mt_pstore_get_jump_count());
+    put32(dump_hdr_blk + 16, total);
+
+    uint64_t lba = at / 4096u;
+    status_t st = mt_ufs_write_blocks(UFS_LU2, lba, 1, dump_hdr_blk, 1);
+    if (st == NO_ERROR)
+        st = mt_ufs_write_blocks(UFS_LU2, lba + 1, (uint32_t)text_blks, log_text, 32);
+    /* Without the flush the record can still be sitting in the device's write
+     * cache when the boot loop resets the SoC, i.e. always lost. */
+    status_t sf = mt_ufs_sync_cache(UFS_LU2);
+
+    /* Read the header back: a silent write failure would otherwise look like a
+     * successful dump and send the next person after the wrong bug. */
+    int ok = 0;
+    if (st == NO_ERROR) {
+        if (mt_ufs_read_bytes(UFS_LU2, at, sizeof(dump_rd_blk), dump_rd_blk) == NO_ERROR &&
+            !memcmp(dump_rd_blk, dump_hdr_blk, DUMP_HDR_BYTES))
+            ok = 1;
+    }
+
+    extern void kaiho_status(uint32_t row, const char *s);
+    char line[64];
+    if (st != NO_ERROR)
+        snprintf(line, sizeof(line), "L expdb write FAIL e=%d", (int)st);
+    else if (sf != NO_ERROR)
+        snprintf(line, sizeof(line), "L expdb flush FAIL e=%d", (int)sf);
+    else if (!ok)
+        snprintf(line, sizeof(line), "L expdb readback FAIL");
+    else
+        snprintf(line, sizeof(line), "L expdb +%llx n=%u ok",
+                 (unsigned long long)(in_part + DUMP_HDR_BYTES), (unsigned)log_len);
+    kaiho_status(20, line);
+    dprintf(CRITICAL, "pstore: dump %s (%u bytes at lba %llu, st=%d sf=%d ok=%d)\n",
+            st == NO_ERROR && sf == NO_ERROR && ok ? "ok" : "failed",
+            (unsigned)log_len, (unsigned long long)lba, (int)st, (int)sf, ok);
+
+    return (st == NO_ERROR && sf == NO_ERROR && ok) ? NO_ERROR : (st ? st : ERR_IO);
 }

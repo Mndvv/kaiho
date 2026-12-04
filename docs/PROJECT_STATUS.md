@@ -1013,3 +1013,46 @@ zone with the paging-request line present anchors on that line.
 
 `rock-kaiho-ufs-oopsview-test.bin` (2,792,544 B, SHA-256
 `307a1c249fbba5e6421a0bbac79138fdc77ce11816888c67844b85e8e31c81c2`).
+
+## Panic log to expdb: pull it instead of photographing it
+
+The on-screen block can never be big enough to hold an arm64 oops, and the
+panel itself has a damaged band. The whole captured log is now also written to
+the **expdb** partition, which can be pulled off the device with mtkclient.
+
+- `mt_ufs.c`: one builder (`ufs_data10()`) now issues READ(10) or WRITE(10);
+  they differ only in the UTRD data direction, the UPIU R/W flag and the CDB
+  opcode. `mt_ufs_write_blocks()` chunks a write the same way reads are
+  chunked, and `mt_ufs_sync_cache()` sends SYNCHRONIZE CACHE(10) — without that
+  flush the record can still sit in the device's write cache when the boot loop
+  resets the SoC, so it would always be lost.
+- `mt_pstore.c`: the capture buffer grew from 4 KiB to 192 KiB (a whole oops
+  plus the console tail), the per-record inflate buffer now covers a full
+  256 KiB ramoops record, and `mt_pstore_dump_expdb()` writes the record:
+  32-byte header (`HLG1` magic, length, crc32, jump count, total size) in its
+  own 4 KiB block, then the text, starting one block later.
+- Placement: expdb is 128 MiB at byte offset 0x308000 on LU2; the record lands
+  4 MiB before the end of the partition, away from the preloader's own expdb
+  log, which grows from the front. The exact offset within the partition is on
+  the `L expdb +<hex> n=<len> ok` status row (row 20, below the reads).
+- The write is verified by reading the header block back, so a silent failure
+  shows as `L expdb readback FAIL` instead of a dump that is not there.
+
+Pulling it:
+
+```
+mtk r expdb expdb.bin
+python3 - expdb.bin <<'PY'
+import sys, zlib, struct
+d = open(sys.argv[1], 'rb').read()
+off = len(d) - 0x400000                      # 4 MiB before the end
+magic, ln, crc, jumps, total = struct.unpack('<4sIIII', d[off:off+20])
+assert magic == b'HLG1', magic
+text = d[off+4096:off+4096+ln]
+print('jumps', jumps, 'len', ln, 'crc ok', zlib.crc32(text) == crc)
+print(text.decode('utf-8', 'replace'))
+PY
+```
+
+`rock-kaiho-ufs-expdbdump-test.bin` (2,792,544 B, SHA-256
+`f0a06bd1b431b33c7278e9c0b82190db17f62bbce40d693d05a168c8c41eb8a7`).

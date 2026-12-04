@@ -211,6 +211,7 @@
 /* UPIU */
 #define UPIU_TRANSACTION_COMMAND 0x01
 #define UPIU_CMD_FLAGS_READ 0x40
+#define UPIU_CMD_FLAGS_WRITE 0x20
 
 /* The UPIU header is a big-endian structure (dword_0..2 are __be32). */
 #define UPIU_HEADER_DWORD(b3, b2, b1, b0) \
@@ -1190,9 +1191,11 @@ int mt_ufs_recover(void) {
     return 0;
 }
 
-/* Build and issue one READ(10). data_len must be a multiple of 4. */
-static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
-                           void *buf, size_t data_len) {
+/* Build and issue one READ(10) or WRITE(10). data_len must be a multiple of 4.
+ * The two differ in exactly three places, so one builder serves both: the UTRD
+ * data direction (bits 25-26), the UPIU R/W flag, and the CDB opcode. */
+static status_t ufs_data10(uint32_t lun, uint64_t lba, uint32_t nblocks,
+                           void *buf, size_t data_len, int write) {
     struct ufs_utrd *utrd = &g_utrd[0];
     struct ufs_ucd *ucd = &g_ucd;
     struct ufs_upiu_req *req = (struct ufs_upiu_req *)ucd->cmd_upiu;
@@ -1207,7 +1210,7 @@ static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
      * lrbp->command_type = UTP_CMD_TYPE_UFS_STORAGE for storage commands and
      * U-Boot uses (0x1 << 28); using 0 makes the controller reject every
      * transfer with OCS_FATAL_ERROR and no response UPIU. --- */
-    utrd->dw0 = (2u << 25) | (1u << 28) | (1u << 24);
+    utrd->dw0 = ((write ? 1u : 2u) << 25) | (1u << 28) | (1u << 24);
     utrd->dw1 = 0;
     utrd->dw2 = 0xf;    /* OCS = invalid */
     utrd->dw3 = 0;
@@ -1238,13 +1241,14 @@ static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
 
     /* --- Command UPIU --- */
     memset(req, 0, sizeof(*req));
-    req->hdr_dw0 = UPIU_HEADER_DWORD(UPIU_TRANSACTION_COMMAND, UPIU_CMD_FLAGS_READ,
+    req->hdr_dw0 = UPIU_HEADER_DWORD(UPIU_TRANSACTION_COMMAND,
+                                     write ? UPIU_CMD_FLAGS_WRITE : UPIU_CMD_FLAGS_READ,
                                      lun & 0xff, 0 /* task tag */);
     req->hdr_dw1 = UPIU_HEADER_DWORD(0 /* SCSI command set */, 0, 0, 0);
     req->hdr_dw2 = 0;
     req->exp_data_len = __builtin_bswap32((uint32_t)data_len);
-    /* CDB: READ(10) */
-    req->cdb[0] = 0x28;
+    /* CDB: READ(10) = 0x28, WRITE(10) = 0x2a */
+    req->cdb[0] = write ? 0x2a : 0x28;
     req->cdb[2] = (uint8_t)(lba >> 24);
     req->cdb[3] = (uint8_t)(lba >> 16);
     req->cdb[4] = (uint8_t)(lba >> 8);
@@ -1286,8 +1290,8 @@ static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
     if (!done) {
         g_last_dbr = ureg(REG_UTRLDBR);
         g_last_hcs = ureg(REG_HCS);
-        dprintf(CRITICAL, "ufs: read timeout (IS=0x%08x DBR=0x%08x HCS=0x%08x)\n",
-                ureg(REG_IS), g_last_dbr, g_last_hcs);
+        dprintf(CRITICAL, "ufs: %s timeout (IS=0x%08x DBR=0x%08x HCS=0x%08x)\n",
+                write ? "write" : "read", ureg(REG_IS), g_last_dbr, g_last_hcs);
         /* Retire the outstanding request: clear its status and halt the list so
          * the next READ(10) is not queued behind a request that never finishes.
          * mt_ufs_recover() rebuilds the controller from HCE afterwards. */
@@ -1304,17 +1308,18 @@ static status_t ufs_read10(uint32_t lun, uint64_t lba, uint32_t nblocks,
     g_last_ocs = utrd->dw2 & 0xf;
     g_last_rsp = ucd->rsp_upiu[0];
     if (g_last_ocs != OCS_SUCCESS) {
-        dprintf(CRITICAL, "ufs: read OCS=0x%x rsp=0x%02x (lba=0x%llx n=%u)\n",
+        dprintf(CRITICAL, "ufs: %s OCS=0x%x rsp=0x%02x (lba=0x%llx n=%u)\n",
+                write ? "write" : "read",
                 g_last_ocs, g_last_rsp, (unsigned long long)lba, nblocks);
         return ERR_IO;
     }
     return NO_ERROR;
 }
 
-/* Diagnostic: issue a zero-data SCSI TEST UNIT READY to a LUN, i.e. exercise
- * the command/UPIU path with no PRDT and no data transfer. Separates a broken
- * command path from a broken data path. Returns sub-OCS (or 0xff on timeout). */
-uint32_t mt_ufs_testcmd(uint32_t lun) {
+/* Issue a zero-data SCSI command (no PRDT) to a LUN and return its sub-OCS
+ * (0xff on timeout). Used for TEST UNIT READY (0x00) as a diagnostic and for
+ * SYNCHRONIZE CACHE(10) (0x35) to force the device's write cache to NAND. */
+static uint32_t ufs_nodata(uint32_t lun, uint8_t cdb0) {
     struct ufs_utrd *utrd = &g_utrd[0];
     struct ufs_ucd *ucd = &g_ucd;
     struct ufs_upiu_req *req = (struct ufs_upiu_req *)ucd->cmd_upiu;
@@ -1336,7 +1341,7 @@ uint32_t mt_ufs_testcmd(uint32_t lun) {
     req->hdr_dw1 = UPIU_HEADER_DWORD(0, 0, 0, 0);
     req->hdr_dw2 = 0;
     req->exp_data_len = 0;
-    req->cdb[0] = 0x00;   /* TEST UNIT READY */
+    req->cdb[0] = cdb0;
     memset(ucd->rsp_upiu, 0, UCD_SIZE);
 
     arch_clean_invalidate_cache_range((addr_t)(uintptr_t)utrd, sizeof(*utrd));
@@ -1362,9 +1367,24 @@ uint32_t mt_ufs_testcmd(uint32_t lun) {
 
     g_last_tur_ocs = done ? (utrd->dw2 & 0xf) : 0xff;
     g_last_tur_rsp = ucd->rsp_upiu[0];
-    dprintf(CRITICAL, "ufs: TUR done=%d ocs=0x%x rsp=0x%02x\n",
-            done, g_last_tur_ocs, g_last_tur_rsp);
+    dprintf(CRITICAL, "ufs: cmd %02x done=%d ocs=0x%x rsp=0x%02x\n",
+            cdb0, done, g_last_tur_ocs, g_last_tur_rsp);
     return g_last_tur_ocs;
+}
+
+/* Diagnostic: zero-data TEST UNIT READY, i.e. exercise the command/UPIU path
+ * with no PRDT and no data transfer. Separates a broken command path from a
+ * broken data path. Returns sub-OCS (or 0xff on timeout). */
+uint32_t mt_ufs_testcmd(uint32_t lun) {
+    return ufs_nodata(lun, 0x00);
+}
+
+/* Flush the device's volatile write cache. Without this a WRITE(10) can sit in
+ * the UFS device's cache and be lost when the SoC resets straight out of the
+ * handoff, which is exactly when the crash log has to survive. */
+status_t mt_ufs_sync_cache(uint32_t lun) {
+    uint32_t ocs = ufs_nodata(lun, 0x35);   /* SYNCHRONIZE CACHE(10), whole device */
+    return ocs == OCS_SUCCESS ? NO_ERROR : ERR_IO;
 }
 
 /* MTK ufs_mtk_pre_pwr_change() + ufshcd_change_power_mode() to HS-G3, recovered
@@ -1464,8 +1484,8 @@ static uint8_t g_pwr_probe_buf[PWR_PROBE_BLOCKS * 4096u]
 
 static uint32_t pwr_probe_kbs(uint64_t lba) {
     uint64_t t0 = ufs_cnt();
-    status_t st = ufs_read10(0, lba, PWR_PROBE_BLOCKS, g_pwr_probe_buf,
-                             sizeof(g_pwr_probe_buf));
+    status_t st = ufs_data10(0, lba, PWR_PROBE_BLOCKS, g_pwr_probe_buf,
+                             sizeof(g_pwr_probe_buf), 0);
     uint64_t us = ((ufs_cnt() - t0) * 1000000u) / ufs_cnt_hz();
     if (st != NO_ERROR || us == 0)
         return 0;
@@ -1774,7 +1794,7 @@ status_t mt_ufs_read_blocks(uint32_t lun, uint64_t lba, uint32_t nblocks, void *
     status_t st = NO_ERROR;
     while (remaining) {
         uint32_t n = remaining > chunk_blocks ? chunk_blocks : remaining;
-        status_t err = ufs_read10(lun, lba, n, p, (size_t)n * 4096u);
+        status_t err = ufs_data10(lun, lba, n, p, (size_t)n * 4096u, 0);
         cmds++;
         if (err != NO_ERROR) {
             if (recovered) {
@@ -1801,6 +1821,31 @@ status_t mt_ufs_read_blocks(uint32_t lun, uint64_t lba, uint32_t nblocks, void *
 
 status_t mt_ufs_read(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf) {
     return mt_ufs_read_blocks(lun, lba, nblocks, buf, KAIHO_UFS_CHUNK_BLOCKS);
+}
+
+/* Write nblocks 4 KiB blocks at lba. buf must be 4 KiB aligned and physically
+ * contiguous (a static buffer), since the PRDT points at its physical address.
+ * Issues one WRITE(10) per chunk_blocks; no cache flush — the caller decides
+ * whether the data has to survive a reset (see mt_ufs_sync_cache). */
+status_t mt_ufs_write_blocks(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf,
+                             uint32_t chunk_blocks) {
+    if (!chunk_blocks)
+        chunk_blocks = KAIHO_UFS_CHUNK_BLOCKS;
+    uint8_t *p = buf;
+    status_t st = NO_ERROR;
+    while (nblocks) {
+        uint32_t n = nblocks > chunk_blocks ? chunk_blocks : nblocks;
+        if ((size_t)n * 4096u > MAX_PRDT_ENTRY * 128u)
+            n = (MAX_PRDT_ENTRY * 128u) / 4096u;
+        status_t err = ufs_data10(lun, lba, n, p, (size_t)n * 4096u, 1);
+        if (err != NO_ERROR)
+            return err;
+        st = err;
+        lba += n;
+        nblocks -= n;
+        p += (size_t)n * 4096u;
+    }
+    return st;
 }
 
 status_t mt_ufs_read_bytes(uint32_t lun, uint64_t byte_off, size_t nbytes, void *buf) {

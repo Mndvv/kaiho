@@ -41,6 +41,15 @@ int mt_ufs_recover(void);
 /* Read nbytes at a byte offset on a LUN, handling block alignment. */
 status_t mt_ufs_read_bytes(uint32_t lun, uint64_t byte_off, size_t nbytes, void *buf);
 
+/* Polled WRITE(10). Same rules as mt_ufs_read(): 4 KiB blocks, 4 KiB-aligned and
+ * physically contiguous buf. Does NOT flush: call mt_ufs_sync_cache() after it if
+ * the data has to outlive a reset. */
+status_t mt_ufs_write_blocks(uint32_t lun, uint64_t lba, uint32_t nblocks, void *buf,
+                             uint32_t chunk_blocks);
+
+/* SYNCHRONIZE CACHE(10): push the device's volatile write cache to NAND. */
+status_t mt_ufs_sync_cache(uint32_t lun);
+
 /* Last error status for on-screen diagnostics. */
 uint32_t mt_ufs_last_ocs(void);
 uint32_t mt_ufs_last_is(void);

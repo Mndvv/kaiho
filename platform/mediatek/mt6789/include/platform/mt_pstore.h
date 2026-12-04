@@ -29,6 +29,13 @@ int mt_pstore_add_dt(void *fdt);
  * PSTORE_PX_Y, 68 columns of 16 px cells. */
 void mt_pstore_show_prev(void);
 
+/* Write the full captured text (not just the on-screen window) to the expdb
+ * partition, flush the device cache and verify it by reading it back.
+ * part_off/part_size are expdb's byte offset and size on LU2. The record lands
+ * 4 MiB before the end of the partition; its offset within the partition is on
+ * the L expdb status row. Returns NO_ERROR only on a verified write. */
+status_t mt_pstore_dump_expdb(uint64_t part_off, uint64_t part_size);
+
 /* Record in DRAM that kaiho is about to enter the kernel, and report on the
  * next boot whether the record survived. */
 void mt_pstore_mark_jump(void);
