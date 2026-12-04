@@ -1,6 +1,6 @@
 # Kaiho project status
 
-**Last updated:** 2026-12-03<br>
+**Last updated:** 2026-12-04<br>
 **Target:** Xiaomi POCO M5 (`rock` / `stone`), MediaTek MT6789 / Helio G99<br>
 **Overall state:** Experimental bring-up; Linux is not booting yet.
 
@@ -18,6 +18,39 @@
 Do not describe the device as booting Linux. The verified result is Kaiho
 running through early LK initialization and handing the kernel an image it
 still fails to run to userspace.
+
+## Build invariant: the link personality
+
+`target/mt6789-rock_kaiho/rules.mk` has two link personalities, and only one of
+them runs when packed into the `lk` partition:
+
+| `KAIHO_BOOT_CHAINLOAD` | Linked at | Packed/flashed as |
+| --- | --- | --- |
+| `0` (default) | `0x50f00000` | WRAP combo, `fastboot flash lk` |
+| `1` | `0x40000000` | boot.img v4 payload, `fastboot flash boot` |
+
+A `CHAINLOAD=1` build packed into `lk` runs nothing at all — the panel shows no
+rows and no kernel trace, which reads exactly like a dead image. That happened
+twice, so:
+
+- the flashable personality is the default; chainload has to be asked for;
+- every build prints `kaiho personality: ...` as its first line;
+- every image carries the personality string, checkable before flashing:
+
+```sh
+PATH=$PWD/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-elf/bin:$PATH \
+  make mt6789-rock_kaiho TOOLCHAIN_PREFIX=aarch64-none-elf- DEBUG=1 \
+  KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1 KAIHO_BOOT_DIRECT=1 KAIHO_UFS_STOCK_INIT=1
+strings build-mt6789-rock_kaiho/lk.bin | grep kaiho:personality
+# kaiho:personality=lkpart 0x50f00000 fastboot-flash-lk
+readelf -h build-mt6789-rock_kaiho/lk.elf | grep Entry
+#   Entry point address:               0xffff000050f00000
+```
+
+A `lkpart` image must show entry `0xffff000050f00000`; a `chainload` image
+shows `0xffff000040000000`. A stale `build-mt6789-rock_kaiho/config.h` cannot
+bring the old default back: `config.h` is regenerated from the flags on every
+build, so an unflagged build is always `lkpart`.
 
 ## SIP probe (2026-12-03, fourth candidate)
 

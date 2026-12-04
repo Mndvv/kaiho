@@ -30,6 +30,18 @@
 
 #define VIRT_OFFSET 0xffff000000000000ULL
 
+/* Stamped into the image and printed at boot so the built link personality can
+ * be read without flashing it:
+ *   strings build-mt6789-rock_kaiho/lk.bin | grep kaiho:personality
+ * A lk-partition image must say lkpart; a chainload image flashed to `lk`
+ * starts nothing at all (see target/mt6789-rock_kaiho/rules.mk). */
+const char kaiho_personality[] =
+#if KAIHO_BOOT_CHAINLOAD
+    "kaiho:personality=chainload 0x40000000 boot.img-payload";
+#else
+    "kaiho:personality=lkpart 0x50f00000 fastboot-flash-lk";
+#endif
+
 /* Chainload (KAIHO_BOOT_CHAINLOAD=1): kaiho runs as boot.img v4 kernel loaded
  * at 0x40080000. Map only the low 1GiB alias of DRAM that includes the image
  * and the retained log buffers (0x48081000/0x48090000). We do NOT claim
@@ -392,6 +404,7 @@ static void bc_summary(const char *stage) {
 
 void platform_early_init(void) {
     bc_sram_checkpoint(2);   /* reached platform_early_init */
+    dprintf(CRITICAL, "%s\n", kaiho_personality);
     kaiho_fb_set_orient(KAIHO_FB_ORIENT);
     kaiho_progress(3);       /* green: entered platform_early_init */
     kaiho_status(0, "1 platform_early_init enter");
@@ -477,7 +490,7 @@ void platform_init(void) {
     bc_sram_checkpoint(5);   /* T2.3a probes complete */
     bc_summary("DONE");
     kaiho_progress(14);      /* dk-blue: end of platform_init */
-    dprintf(CRITICAL, "platform_init: done (T2.3a stub, boot_a chainload, no flash)\n");
+    dprintf(CRITICAL, "platform_init: done (%s)\n", kaiho_personality);
 
 #if KAIHO_BOOT_LINUX
     /* T2.3b: real boot flow — UFS boot_a/vendor_boot_a -> Image.gz -> ATF SMC. */

@@ -5,15 +5,21 @@ MODULE := $(LOCAL_DIR)
 PLATFORM := mediatek
 SUB_PLATFORM := mt6789
 
-# Two link personalities:
-#  KAIHO_BOOT_CHAINLOAD=1 (default): pack as boot.img v4 kernel payload. stock
-#    MT6789 LK allocates the kernel window as mblock "mb_kernel" at
-#    0x40000000 size 0x7c80000 (see expdb: "mb_kernel start: 0x40000000"), and
-#    decompresses the gzip kernel there. So the load/entry base is 0x40000000
-#    with VA identity alias 0xffff000040000000.
-#  KAIHO_BOOT_CHAINLOAD=0: linked for the stock lk partition base 0x50f00000
-#    used by the advanced combo/WRAP path (fastboot flash lk, ~2.79M).
-KAIHO_BOOT_CHAINLOAD ?= 1
+# Two link personalities. The default is the one that can be flashed; see the
+# banner the build prints for which one it produced.
+#  KAIHO_BOOT_CHAINLOAD=0 (default): linked for the stock lk partition base
+#    0x50f00000, used by the advanced combo/WRAP path (fastboot flash lk,
+#    ~2.79M). This is the only personality that runs when packed into the lk
+#    partition. A chainload build packed there shows nothing at all -- no rows,
+#    no kernel -- because LK is linked where nothing jumps to it. That was read
+#    as "the image is dead" twice, so the flashable personality is now the
+#    default and chainload has to be asked for.
+#  KAIHO_BOOT_CHAINLOAD=1: pack as boot.img v4 kernel payload (fastboot flash
+#    boot, not lk). stock MT6789 LK allocates the kernel window as mblock
+#    "mb_kernel" at 0x40000000 size 0x7c80000 (see expdb: "mb_kernel start:
+#    0x40000000"), and decompresses the gzip kernel there. So the load/entry
+#    base is 0x40000000 with VA identity alias 0xffff000040000000.
+KAIHO_BOOT_CHAINLOAD ?= 0
 
 # Framebuffer mappings and text diagnostics. Keep enabled so on-screen logs,
 # panic details, and fault reports remain available.
@@ -110,6 +116,16 @@ KERNEL_BASE := 0xffff000050f00000
 MEMBASE_ARENA := 0x52000000
 MEMSIZE := 0x01000000
 GLOBAL_DEFINES += KAIHO_BOOT_CHAINLOAD=0
+endif
+
+# Announce the personality on every build so a wrong one is visible in the build
+# log, not after a flash that shows nothing.
+ifeq ($(KAIHO_BOOT_CHAINLOAD),1)
+$(info kaiho personality: CHAINLOAD=1 -> boot.img v4 payload at 0x40000000)
+$(info kaiho   flash with `fastboot flash boot`, NEVER with `fastboot flash lk`)
+else
+$(info kaiho personality: CHAINLOAD=0 -> lk partition image at 0x50f00000)
+$(info kaiho   pack with scripts/build-kaiho-fenrir.py, then `fastboot flash lk`)
 endif
 
 GLOBAL_DEFINES += \
