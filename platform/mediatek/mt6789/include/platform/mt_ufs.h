@@ -69,6 +69,10 @@ uint32_t mt_ufs_last_tur_rsp(void);
 /* Dump UniPro link state + UIC error codes to the screen. */
 void mt_ufs_link_dump(void);
 
+/* Measure read throughput, then attempt the HS-G3 power-mode change and measure
+ * again; leaves the link in whichever mode is faster. Fills rows 12/13. */
+void mt_ufs_pwr_probe(void);
+
 /* Read-only controller/platform snapshot for an initialization failure. This
  * sends no UIC command and is safe even when HCE or the link is down. */
 void mt_ufs_init_dump(void);

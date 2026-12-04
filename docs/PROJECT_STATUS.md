@@ -870,3 +870,23 @@ records elapsed time and command count (`mt_ufs_last_read_us()`,
 Candidate `rock-kaiho-ufs-readbench-test.bin` (2,792,544 B, SHA-256
 `d9be9281a54ee2972bf512d65facac50f4741b7aca4fe86d1fdb1b81bdbb234b`), built with
 `KAIHO_BOOT_CHAINLOAD=0`. Target: vendor ramdisk read under 10 s (from ~68 s).
+
+Measured on device (`readbench` image, rows 4/5): initrd **58808 ms in 35
+commands**, kernel **26899 ms in 16 commands**. That is ~0.59 MB/s in both
+cases, i.e. `n` matches bytes / 1 MiB exactly (no retries) and the cost tracks
+bytes, not commands — making the read path throughput-bound, not
+round-trip-bound. Batching alone therefore cannot fix it. 0.59 MB/s (~4.7 Mbit/s)
+is the signature of the UniPro link sitting in PWM (slow) mode: `ufs_change_pwr_mode()`
+exists but has never been called, so nothing raises the link to HS-G3.
+
+Probe image `rock-kaiho-ufs-pwrmode-test.bin` (2,792,544 B, SHA-256
+`163cc1aa9f8a6d56fc87d6b92f6e7530e5a791c63a06940b081f908e358883ad`), built with
+`KAIHO_BOOT_CHAINLOAD=0 KAIHO_BOOT_LINUX=1 KAIHO_BOOT_SLOT=1
+KAIHO_BOOT_DIRECT=1 KAIHO_UFS_STOCK_INIT=1 DEBUG=1`. `mt_ufs_pwr_probe()`
+(`mt_ufs.c`, called from `mt_linux.c` once the link is ready) times a 256 KiB
+read, calls `ufs_change_pwr_mode()`, times it again, and rebuilds the controller
+if the change made reads slower. Rows:
+
+- row 12: `L pwrb p=<PA_PWRMODE> g=<tx/rx gear> q=<peer pwr> <KB/s>` before
+- row 13: `L pwra ... <KB/s>` after (a `pwrr` row 12 appears only on fallback)
+

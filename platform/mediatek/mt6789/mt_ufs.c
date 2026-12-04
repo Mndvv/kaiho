@@ -987,7 +987,7 @@ static int ufs_platform_prereqs_ok(void) {
 
 /* ufshcd_make_hba_operational(): point the transfer/task lists at kaiho's
  * descriptors and start them. Callers must have stopped the lists first. */
-static int ufs_change_pwr_mode(void);   /* retained reference; currently unused */
+static int ufs_change_pwr_mode(void);
 
 static int ufs_setup_lists(void) {
     uwreg(REG_IE, 0);                             /* polled driver */
@@ -1416,6 +1416,61 @@ static int ufs_change_pwr_mode(void) {
     dprintf(CRITICAL, "ufs: pwr change r0=%d rc=%d uic=%u HCS=0x%x lanes rx=%u tx=%u\n",
             r0, r, (unsigned)g_pwr_uic_rc, ureg(REG_HCS), lane_rx, lane_tx);
     return r;
+}
+
+/* ---- link speed probe ------------------------------------------------------
+ * A PWM (slow-mode) link moves a fraction of a MB/s no matter how large the
+ * command is; HS-G3 moves hundreds of MB/s. Timing one 256 KiB read before and
+ * after ufs_change_pwr_mode() therefore says both whether the power-mode change
+ * took effect and what it is worth, without trusting the DME readback alone. */
+#define PWR_PROBE_BLOCKS 64u                      /* 256 KiB */
+#define PWR_PROBE_LBA    0x8000ull                /* 32 MiB, inside LUN 0 */
+static uint8_t g_pwr_probe_buf[PWR_PROBE_BLOCKS * 4096u]
+    __attribute__((aligned(4096)));
+
+static uint32_t pwr_probe_kbs(uint64_t lba) {
+    uint64_t t0 = ufs_cnt();
+    status_t st = ufs_read10(0, lba, PWR_PROBE_BLOCKS, g_pwr_probe_buf,
+                             sizeof(g_pwr_probe_buf));
+    uint64_t us = ((ufs_cnt() - t0) * 1000000u) / ufs_cnt_hz();
+    if (st != NO_ERROR || us == 0)
+        return 0;
+    return (uint32_t)((uint64_t)sizeof(g_pwr_probe_buf) * 1000u / us);
+}
+
+static void pwr_probe_row(uint32_t row, const char *tag, uint32_t kbs) {
+    uint32_t pwr = 0, txg = 0, rxg = 0, ppwr = 0xffffffffu;
+    char line[56];
+    dme_get(PA_PWRMODE, 0, &pwr);
+    dme_get(PA_TXGEAR, 0, &txg);
+    dme_get(PA_RXGEAR, 0, &rxg);
+    (void)dme_peer_get(PA_PWRMODE, 0, &ppwr);
+    snprintf(line, sizeof(line), "L %s p=%x g=%x/%x q=%x %uK", tag, pwr, txg, rxg,
+             ppwr, kbs);
+    kaiho_status(row, line);
+}
+
+void mt_ufs_pwr_probe(void) {
+    uint32_t before = pwr_probe_kbs(PWR_PROBE_LBA);
+    pwr_probe_row(12, "pwrb", before);
+
+    int rc = ufs_change_pwr_mode();
+    uint32_t after = pwr_probe_kbs(PWR_PROBE_LBA);
+
+    /* A power change that breaks the link would cost the whole boot; rebuild the
+     * controller (which brings it up in slow mode again) and re-probe once. */
+    uint32_t retry = 0;
+    if (after < before / 2u) {
+        int rrc = mt_ufs_recover();
+        retry = rrc == 0 ? pwr_probe_kbs(PWR_PROBE_LBA) : 0;
+        if (retry > after) {
+            after = retry;
+            pwr_probe_row(12, "pwrr", retry);
+        }
+    }
+    pwr_probe_row(13, "pwra", after);
+    dprintf(CRITICAL, "ufs: pwr probe before=%u KB/s after=%u KB/s retry=%u rc=%d\n",
+            before, after, retry, rc);
 }
 
 void mt_ufs_init_dump(void) {

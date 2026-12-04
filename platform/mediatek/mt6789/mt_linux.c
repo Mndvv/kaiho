@@ -391,6 +391,10 @@ status_t kaiho_boot_linux_from_storage(void) {
         }
     }
 
+    /* The link came up in whatever mode the previous stage left it in. Measure
+     * it and try to raise it to HS-G3 before the multi-MB partition reads. */
+    mt_ufs_pwr_probe();
+
 #if KAIHO_UFS_INIT_ONLY
     kaiho_status(3, "L UFS init-only: no UTP");
     mt_ufs_init_dump();
