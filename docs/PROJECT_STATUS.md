@@ -983,3 +983,33 @@ Changes:
 `929638811902ec77a7104216ef2e19181a21f6ffb780f623c01499901c26c99d`) is that
 change. Next boot should show the panic's own first line
 (`Kernel panic - not syncing: ...`), which has never fit on screen before.
+
+## Log block: wrap instead of clip, anchor on the oops header
+
+On device the wider block still cut the lines that matter. Two faults, both in
+the reader:
+
+- 68 columns is the whole 1088 px panel, and an arm64 oops line is 76-90 chars,
+  so `Code:` and `Kernel panic - not syncing:` still lost their tails. The row
+  loop now **wraps** a longer line onto the next row instead of dropping the
+  rest of it (still 30 rows, so the window shows fewer whole log lines).
+- The window opened at a fixed 30-line tail, and an arm64 register dump alone
+  is longer than that, so the **oops header fell off the top**: the ESR line,
+  `Unable to handle kernel paging request at virtual address ...` and `pc`/`lr`
+  were never on screen. `oops_window_start()` now finds the first
+  `Internal error:` in the buffer (record 0 first, so the newest record wins),
+  rewinds to its line start, and then walks back up to 1600 chars for the
+  nearest preceding `Unable to handle kernel` line — the abort description
+  (address, ESR, EC, ISS) sits between the two. Logs with no oops keep the old
+  tail behaviour.
+- A log shorter than 30 lines used to draw **nothing at all** (the tail scan
+  left `from == log_len`); it now starts at the top of the buffer.
+
+The header row gained `, oops:` when the window is anchored on a dump, so it is
+obvious the view is not the tail. Verified on the host against the real file
+(stub headers, real ramoops window, the three zones from the device paste):
+header, `pc`, `lr` and the faulting address all land inside the 30 rows, and a
+zone with the paging-request line present anchors on that line.
+
+`rock-kaiho-ufs-oopsview-test.bin` (2,792,544 B, SHA-256
+`307a1c249fbba5e6421a0bbac79138fdc77ce11816888c67844b85e8e31c81c2`).

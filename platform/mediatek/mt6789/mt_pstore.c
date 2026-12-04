@@ -43,7 +43,13 @@ extern void kaiho_fb_text_px(uint32_t y, uint32_t scale, uint32_t fg, uint32_t b
  * y as the old 24 px block (status row 45 => (21+45)*24 = 1584), below the
  * damaged band of the test panel, but at 16 px cells: 68 columns of the
  * 1088 px panel instead of 44, so a kernel trace line is not cut mid-word.
- * 30 rows run y=1584..2064. */
+ * 30 rows run y=1584..2064.
+ *
+ * 68 columns is the whole panel, so a longer line (an arm64 oops header is
+ * 76-90 chars) cannot be cut and still make sense: it wraps onto the next row
+ * instead. And the window starts at the oops header rather than a fixed
+ * 30-line tail, because the header (ESR, faulting address, pc/lr) is the only
+ * part of a dump that names the fault — the register dump is what gets cut. */
 #define PSTORE_PX_Y     1584u
 #define PSTORE_SCALE    2u
 #define LOG_ROWS        30
@@ -213,6 +219,45 @@ static void scan_text(const uint8_t *p, size_t n) {
     }
 }
 
+/* Offset of the newest line that names the fault, or log_len when the log has
+ * no oops in it. The arm64 fault path prints "Unable to handle kernel paging
+ * request at virtual address ..." just before "Internal error: Oops: ...", so
+ * keep the line before it for context when it is there. */
+static size_t oops_window_start(void) {
+    static const char page[] = "Unable to handle kernel";
+    static const char oops[] = "Internal error:";
+    size_t at = log_len;
+
+    /* The marker sits behind the "[ 0.669020][  T1] " printk prefix, so match
+     * anywhere and then rewind to the start of that line. */
+    for (size_t i = 0; i + sizeof(oops) - 1 <= log_len; i++) {
+        if (memcmp(log_text + i, oops, sizeof(oops) - 1))
+            continue;
+        at = i;
+        break;
+    }
+    if (at == log_len)
+        return at;
+    while (at && log_text[at - 1] != '\n')
+        at--;
+
+    /* The fault path prints the abort description (address, ESR, ISS, pgtable)
+     * between the two markers, which is a dozen lines: look back far enough to
+     * cross it, and take the nearest match so an older record's line is not
+     * picked up instead. */
+    size_t back = (at > 1600) ? at - 1600 : 0;
+    for (size_t i = at; i > back; i--) {
+        size_t p = i - 1;
+        if (p + sizeof(page) - 1 > at || memcmp(log_text + p, page, sizeof(page) - 1))
+            continue;
+        at = p;
+        while (at && log_text[at - 1] != '\n')
+            at--;
+        break;
+    }
+    return at;
+}
+
 void mt_pstore_show_prev(void) {
     uint8_t *base = PSTORE_KVA(MT_PSTORE_PA);
     unsigned bufs = 0;
@@ -255,28 +300,44 @@ void mt_pstore_show_prev(void) {
         return;
     }
 
-    /* Start at the beginning of the last LOG_ROWS lines. */
-    size_t from = log_len;
-    unsigned seen = 0;
-    for (size_t i = log_len; i > 0;) {
-        i--;
-        if (log_text[i] == '\n' && ++seen > LOG_ROWS) {
-            from = i + 1;
-            break;
+    /* Anchor the window on the oops header. Cutting at a fixed 30-line tail
+     * dropped it (a register dump alone is longer than that), and the header
+     * is the only part of a dump that says what faulted and on which address. */
+    size_t from = oops_window_start();
+    if (from >= log_len) {
+        /* No oops in the log: show the tail, as before — but start at the top
+         * when the whole log is shorter than the window, or a short log would
+         * draw nothing at all. */
+        from = 0;
+        unsigned seen = 0;
+        for (size_t i = log_len; i > 0;) {
+            i--;
+            if (log_text[i] == '\n' && ++seen > LOG_ROWS) {
+                from = i + 1;
+                break;
+            }
         }
     }
     char hdr[LOG_COLS + 1];
     if (bufs)
-        snprintf(hdr, sizeof(hdr), "L prv kernel log, %u zone(s):", bufs);
+        snprintf(hdr, sizeof(hdr), "L prv kernel log, %u zone(s), oops:", bufs);
     else
         snprintf(hdr, sizeof(hdr), "L prv raw text, no DBGC sig:");
     log_line(0, hdr);
 
     uint32_t row = 1;
-    for (size_t i = from; i < log_len && row < 1 + LOG_ROWS; i++) {
+    size_t i = from;
+    while (i < log_len && row < 1u + LOG_ROWS) {
         size_t n = 0;
-        while (i < log_len && log_text[i] != '\n' && n < LOG_COLS)
+        /* Fill one row; a line longer than that wraps onto the next row
+         * instead of losing its tail. */
+        while (n < LOG_COLS && i < log_len) {
+            if (log_text[i] == '\n') {
+                i++;
+                break;
+            }
             line[n++] = log_text[i++];
+        }
         while (n && line[n - 1] == '\r')
             n--;
         for (size_t k = 0; k < n; k++)
@@ -284,7 +345,5 @@ void mt_pstore_show_prev(void) {
                 line[k] = '.';
         line[n] = '\0';
         log_line(row++, line);
-        while (i < log_len && log_text[i] != '\n')
-            i++;
     }
 }
